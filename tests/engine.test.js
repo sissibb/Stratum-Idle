@@ -28,7 +28,10 @@ import {
   importSaveBase64,
   saveToLocalStorage,
   loadFromLocalStorage,
+  migrateSaveState,
+  pruneUnknownItems,
 } from '../state/saveManager.js';
+import { addRecipeMasteryXp } from '../engine/actionRunner.js';
 
 const gameData = loadGameDataNode();
 
@@ -77,7 +80,7 @@ test('3. 倉庫容量守恆：穿戴裝備不佔格、歸零刪鍵、滿倉加�
   assert.equal(getUsedInventorySlots(state), 3);
   assert.equal(unequipSlot(state, 'weapon', gameData).ok, false);
 
-  assert.equal(state.skills.smithing.masteryPoolXp, 6);
+  assert.equal(state.skills.smithing.masteryPoolXp, 6.25); // 熟練度 25 × 25% 精確累積
 });
 
 test('4. 離線時鐘回撥防呆：時間歸零且不倒扣資源', () => {
@@ -226,4 +229,72 @@ test('9. 詳細戰鬥屬性：命中對抗迴避、防禦減傷、暴擊與四�
   const dodgeRes = tickCombat(state, 3000, gameData, () => 0.9);
   assert.ok(dodgeRes.dodges >= 1, '應成功觸發玩家迴避');
   assert.equal(dodgeRes.damageTaken, 0);
+});
+
+test('10. 匯入存檔欄位驗證：異常值修正、uid 不撞號、雙槽不重複、未知物品清除', () => {
+  const bad = createInitialSaveState(0);
+  bad.progression.gold = 'x';
+  bad.inventory.capacity = -5;
+  bad.player.hp = 'abc';
+  bad.skills.mining.level = 9999;
+  bad.inventory.equipmentInstances = {
+    eq_1: { uid: 'eq_1', itemId: 'eq_copper_blade', affixes: [] },
+    eq_2: { uid: 'eq_2', itemId: 'not_a_real_item', affixes: [] },
+  };
+  bad.inventory.nextEquipUid = 1;
+  bad.inventory.stackables = { ore_crude_iron: 3, ghost_item: 5 };
+  bad.player.equipped.weapon = 'eq_1';
+  bad.player.equipped.body = 'eq_1';
+
+  const migrated = pruneUnknownItems(migrateSaveState(bad, 0), gameData);
+  assert.equal(migrated.progression.gold, 0);
+  assert.ok(migrated.inventory.capacity >= 1);
+  assert.equal(typeof migrated.player.hp, 'number');
+  assert.equal(migrated.skills.mining.level, 99);
+  assert.equal(migrated.player.equipped.weapon, 'eq_1');
+  assert.equal(migrated.player.equipped.body, null);
+  assert.equal('eq_2' in migrated.inventory.equipmentInstances, false);
+  assert.equal('ghost_item' in migrated.inventory.stackables, false);
+
+  const newUid = addEquipmentInstance(migrated, 'eq_moss_boots');
+  assert.notEqual(newUid, 'eq_1');
+  assert.equal(migrated.inventory.equipmentInstances.eq_1.itemId, 'eq_copper_blade');
+});
+
+test('11. 熟練度公共池精確 25%（線上逐次累積不縮水）', () => {
+  const state = createInitialSaveState(0);
+  for (let i = 0; i < 100; i += 1) addRecipeMasteryXp(state, 'mining', 'mine_crude_iron', 10);
+  assert.equal(state.skills.mining.masteryPoolXp, 250);
+});
+
+test('12. 離線戰鬥：沒帶口糧也能打到安全線、結算後 HP 反映承傷與進食', () => {
+  const noFood = createInitialSaveState(0);
+  const uidA = addEquipmentInstance(noFood, 'eq_crude_iron_sword');
+  equipItem(noFood, uidA, gameData);
+  startCombat(noFood, 'mon_moss_slime', gameData);
+  const sumA = calculateOfflineProgress(noFood, 3600_000, gameData, () => 0.5);
+  assert.ok(sumA.kills > 0, '沒帶口糧不應直接 0 擊殺撤退');
+
+  const withFood = createInitialSaveState(0);
+  const uidB = addEquipmentInstance(withFood, 'eq_crude_iron_sword');
+  equipItem(withFood, uidB, gameData);
+  addStackable(withFood, 'food_moss_stew', 50);
+  withFood.player.foodSlot = { itemId: 'food_moss_stew', autoEatThreshold: 0.4 };
+  startCombat(withFood, 'mon_moss_slime', gameData);
+  withFood.player.hp = 50;
+  const sumB = calculateOfflineProgress(withFood, 3600_000, gameData, () => 0.5);
+  assert.ok(sumB.kills > 0);
+  assert.notEqual(withFood.player.hp, 50);
+  assert.ok(withFood.player.hp >= 1);
+});
+
+test('13. localStorage 不可用時存讀不丟錯', () => {
+  const broken = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('quota'); },
+    removeItem() { throw new Error('denied'); },
+  };
+  const state = createInitialSaveState(0);
+  assert.equal(saveToLocalStorage(state, broken, 0), false);
+  assert.equal(loadFromLocalStorage(broken, 0), null);
 });

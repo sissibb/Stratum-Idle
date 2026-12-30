@@ -66,7 +66,12 @@ export function validateGameData(gameData) {
     if (!Number.isInteger(recipe.baseTimeMs) || recipe.baseTimeMs < 400) {
       errors.push(`recipes["${key}"].baseTimeMs 必須為 >= 400 的整數毫秒`);
     }
+    const seenInputs = new Set();
     for (const input of recipe.inputs || []) {
+      if (seenInputs.has(input.itemId)) {
+        errors.push(`recipes["${key}"].inputs 重複原料 "${input.itemId}"，請合併數量`);
+      }
+      seenInputs.add(input.itemId);
       if (!items[input.itemId]) {
         errors.push(`recipes["${key}"].inputs 引用不存在的物品 "${input.itemId}"`);
       } else if (!items[input.itemId].stackable) {

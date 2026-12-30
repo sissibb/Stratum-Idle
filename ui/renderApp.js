@@ -185,6 +185,7 @@ export function mountApp(rootEl, store) {
     } else if (action === 'copy-b64') {
       const ta = modalRootEl.querySelector('#export-b64');
       if (ta) {
+        ta.value = store.exportBase64();
         ta.select();
         navigator.clipboard?.writeText(ta.value).catch(() => {});
         btn.textContent = '已複製！';
@@ -195,6 +196,7 @@ export function mountApp(rootEl, store) {
     } else if (action === 'import-b64') {
       const input = modalRootEl.querySelector('#import-b64');
       const errEl = modalRootEl.querySelector('#import-error');
+      if (!window.confirm('匯入將覆寫目前進度（目前進度會先備份到瀏覽器備份鍵）。確定匯入嗎？')) return;
       try {
         store.importBase64(input?.value || '');
       } catch (err) {
@@ -530,7 +532,7 @@ export function mountApp(rootEl, store) {
         <div class="skill-xp-box">
           <div class="xp-meta">
             <span>經驗值 ${skill.xp.toLocaleString()} / ${nextXp.toLocaleString()}</span>
-            <span>熟練公共池：${(skill.masteryPoolXp || 0).toLocaleString()} XP</span>
+            <span>熟練公共池：${Math.floor(skill.masteryPoolXp || 0).toLocaleString()} XP</span>
           </div>
           <div class="progress-track progress-md">
             <div class="progress-fill fill-xp" style="width:${xpPct.toFixed(1)}%"></div>
@@ -808,8 +810,8 @@ export function mountApp(rootEl, store) {
                     <div class="small-text muted">${escapeHtml(formatEquipStats(entry.def.equipment))}</div>
                     <div class="small-text muted">售價：${entry.def.sellPrice} 金幣</div>
                     <div class="bag-actions">
-                      <button class="btn btn-xs btn-primary" data-action="equip-item" data-uid="${entry.uid}">穿戴</button>
-                      <button class="btn btn-xs btn-outline" data-action="sell-equip" data-uid="${entry.uid}">售出</button>
+                      <button class="btn btn-xs btn-primary" data-action="equip-item" data-uid="${escapeHtml(entry.uid)}">穿戴</button>
+                      <button class="btn btn-xs btn-outline" data-action="sell-equip" data-uid="${escapeHtml(entry.uid)}">售出</button>
                     </div>
                   </div>
                 `;
@@ -829,11 +831,11 @@ export function mountApp(rootEl, store) {
                   <div class="bag-actions">
                     ${
                       isFood
-                        ? `<button class="btn btn-xs ${isSelectedFood ? 'btn-disabled' : 'btn-primary'}" data-action="set-food" data-item-id="${entry.itemId}" ${isSelectedFood ? 'disabled' : ''}>${isSelectedFood ? '已設為口糧' : '設為口糧'}</button>`
+                        ? `<button class="btn btn-xs ${isSelectedFood ? 'btn-disabled' : 'btn-primary'}" data-action="set-food" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedFood ? 'disabled' : ''}>${isSelectedFood ? '已設為口糧' : '設為口糧'}</button>`
                         : ''
                     }
-                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${entry.itemId}" data-qty="1">賣 1</button>
-                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${entry.itemId}" data-qty="${entry.qty}">全賣</button>
+                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>
+                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="${entry.qty}">全賣</button>
                   </div>
                 </div>
               `;
@@ -914,8 +916,7 @@ export function mountApp(rootEl, store) {
         state.progression.defeatedBosses,
         state.progression.unlockedLayers,
         state.inventory.stackables,
-        combatLogs[0] || '',
-        combatLogs.length,
+        combatLogs.slice(0, 5).join('\n'),
       ]);
     }
 
@@ -968,6 +969,9 @@ export function mountApp(rootEl, store) {
       const gainedList = Object.entries(offlineSummary.gainedItems || {})
         .map(([id, qty]) => `<li>${escapeHtml(gameData.items[id]?.name || id)} ×${qty.toLocaleString()}</li>`)
         .join('');
+      const lostList = Object.entries(offlineSummary.lostItems || {})
+        .map(([id, qty]) => `<li>${escapeHtml(gameData.items[id]?.name || id)} ×${qty.toLocaleString()}</li>`)
+        .join('');
       const consumedList = Object.entries(offlineSummary.consumedItems || {})
         .map(([id, qty]) => `<li>${escapeHtml(gameData.items[id]?.name || id)} ×${qty.toLocaleString()}</li>`)
         .join('');
@@ -1004,6 +1008,7 @@ export function mountApp(rootEl, store) {
             ${offlineSummary.unlockedLayers?.length ? '<div class="modal-alert alert-ok">🔓 已解鎖第 2 層「硫磺熔洞」標記！</div>' : ''}
             ${gainedList ? `<div class="modal-list-block"><strong>獲得物品</strong><ul>${gainedList}</ul></div>` : ''}
             ${consumedList ? `<div class="modal-list-block"><strong>消耗物品</strong><ul>${consumedList}</ul></div>` : ''}
+            ${lostList ? `<div class="modal-list-block"><strong>🎒 倉庫已滿未能拾取</strong><ul>${lostList}</ul></div>` : ''}
             <div class="modal-actions">
               <button class="btn btn-primary" data-action="close-offline-modal">領取並繼續探勘</button>
             </div>
@@ -1048,15 +1053,12 @@ export function mountApp(rootEl, store) {
   }
 
   function renderToasts(snap) {
-    const sig = snap.notifications
-      .slice(0, 3)
-      .map((n) => n.id)
-      .join('|');
+    const visible = snap.notifications.filter((n) => Date.now() - (n.time || 0) < 6000).slice(0, 3);
+    const sig = visible.map((n) => n.id).join('|');
     if (sig === lastToastSig) return;
     lastToastSig = sig;
 
-    toastBarEl.innerHTML = snap.notifications
-      .slice(0, 3)
+    toastBarEl.innerHTML = visible
       .map((n) => `<div class="toast toast-${n.tone}">${escapeHtml(n.text)}</div>`)
       .join('');
   }
