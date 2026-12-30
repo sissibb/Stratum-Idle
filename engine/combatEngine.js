@@ -99,6 +99,7 @@ export function grantMonsterRewards(state, monster, gameData, rng = Math.random)
   state.progression.gold += goldGained;
 
   const gainedItems = {};
+  const lostItems = {};
   for (const drop of monster.drops || []) {
     if (drop.chance < 1.0 && rng() >= drop.chance) continue;
     const qty = rollInt(drop.minQty, drop.maxQty, rng);
@@ -108,12 +109,16 @@ export function grantMonsterRewards(state, monster, gameData, rng = Math.random)
     if (itemDef.stackable) {
       if (addStackable(state, drop.itemId, qty)) {
         gainedItems[drop.itemId] = (gainedItems[drop.itemId] || 0) + qty;
+      } else {
+        lostItems[drop.itemId] = (lostItems[drop.itemId] || 0) + qty;
       }
     } else {
       for (let i = 0; i < qty; i += 1) {
         const uid = addEquipmentInstance(state, drop.itemId);
         if (uid) {
           gainedItems[drop.itemId] = (gainedItems[drop.itemId] || 0) + 1;
+        } else {
+          lostItems[drop.itemId] = (lostItems[drop.itemId] || 0) + 1;
         }
       }
     }
@@ -131,6 +136,7 @@ export function grantMonsterRewards(state, monster, gameData, rng = Math.random)
     levelsGained: xpRes.levelsGained,
     goldGained,
     gainedItems,
+    lostItems,
     bossFirstDefeated,
     unlockedLayers,
   };
@@ -143,6 +149,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
     levelsGained: 0,
     goldGained: 0,
     gainedItems: {},
+    lostItems: {},
     foodConsumed: 0,
     damageDealt: 0,
     damageTaken: 0,
@@ -230,6 +237,11 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         result.goldGained += rewards.goldGained;
         for (const [itemId, qty] of Object.entries(rewards.gainedItems)) {
           result.gainedItems[itemId] = (result.gainedItems[itemId] || 0) + qty;
+        }
+        for (const [itemId, qty] of Object.entries(rewards.lostItems || {})) {
+          result.lostItems[itemId] = (result.lostItems[itemId] || 0) + qty;
+          const lostDef = gameData.items[itemId];
+          result.events.push(`🎒 倉庫已滿，掉落的${lostDef?.name || itemId} ×${qty} 無法拾取！`);
         }
         if (rewards.bossFirstDefeated) result.bossFirstDefeated = true;
         if (rewards.unlockedLayers.length > 0) {

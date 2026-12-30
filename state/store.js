@@ -16,6 +16,8 @@ import {
   saveToLocalStorage,
   loadFromLocalStorage,
   clearLocalStorage,
+  backupToLocalStorage,
+  pruneUnknownItems,
 } from './saveManager.js';
 
 /**
@@ -27,7 +29,7 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
   const notifications = [];
 
   const loaded = loadFromLocalStorage(storage, nowFn());
-  let state = loaded || createInitialSaveState(nowFn());
+  let state = pruneUnknownItems(loaded || createInitialSaveState(nowFn()), gameData);
 
   let offlineSummary = null;
   if (loaded) {
@@ -236,6 +238,30 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       notify();
     },
 
+    // 分頁背景／電腦睡眠醒來後，用離線結算補齊整段時間，避免只補一小段就覆寫 lastSavedAt
+    catchUp(elapsedMs) {
+      if (!(elapsedMs > 0)) return null;
+      const now = nowFn();
+      state.meta.lastSavedAt = now - Math.floor(elapsedMs);
+      const summary = calculateOfflineProgress(state, now, gameData);
+      if (summary.clockRollback || summary.effectiveMs >= 5000) {
+        offlineSummary = summary;
+        uiState = { ...uiState, showOfflineModal: true };
+      }
+      saveToLocalStorage(state, storage, now);
+      notify();
+      return summary;
+    },
+
+    // 另一個分頁存檔後同步過來，避免多分頁互覆進度
+    reloadFromStorage() {
+      const fresh = loadFromLocalStorage(storage, nowFn());
+      if (!fresh) return false;
+      state = pruneUnknownItems(fresh, gameData);
+      notify();
+      return true;
+    },
+
     saveNow(silent = false) {
       saveToLocalStorage(state, storage, nowFn());
       if (!silent) {
@@ -250,7 +276,8 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     },
 
     importBase64(b64) {
-      const imported = importSaveBase64(b64, nowFn());
+      const imported = pruneUnknownItems(importSaveBase64(b64, nowFn()), gameData);
+      backupToLocalStorage(state, storage);
       state = imported;
       offlineSummary = null;
       combatLogs.length = 0;
@@ -261,6 +288,7 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     },
 
     resetGame() {
+      backupToLocalStorage(state, storage);
       clearLocalStorage(storage);
       state = createInitialSaveState(nowFn());
       offlineSummary = null;

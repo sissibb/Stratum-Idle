@@ -116,13 +116,15 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
   const SAMPLE_FIGHTS = 10;
   let totalTimeMs = 0;
   let totalDamageTaken = 0;
-  let hp = playerStats.maxHp;
   const thresholdHp = playerStats.maxHp * autoEatThreshold;
   const playerHitChance = calcEffectiveHitChance(playerStats.accuracy, monster.stats.evasion || 0);
   const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, playerStats.evasion);
 
   for (let fight = 0; fight < SAMPLE_FIGHTS; fight += 1) {
     let monsterHp = monster.stats.maxHp;
+    // 每場樣本從滿血起算，只估平均承傷；可持續擊殺數由口糧與血量緩衝另行計算，
+    // 否則沒帶口糧時樣本血量跨場耗盡，會誤判成完全不能離線戰鬥。
+    let hp = playerStats.maxHp;
     let playerTimer = 0;
     let monsterTimer = 0;
     let fightElapsedMs = 0;
@@ -203,6 +205,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     levelsGained: 0,
     goldGained: 0,
     gainedItems: {},
+    lostItems: {},
     consumedItems: {},
     retreated: false,
     retreatReason: null,
@@ -267,6 +270,8 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
         if (itemDef.stackable) {
           if (addStackable(state, output.itemId, totalQty)) {
             summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + totalQty;
+          } else {
+            summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + totalQty;
           }
         } else {
           let added = 0;
@@ -279,6 +284,9 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
           }
           if (added > 0) {
             summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + added;
+          }
+          if (added < totalQty) {
+            summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + (totalQty - added);
           }
         }
       }
@@ -407,6 +415,8 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
         if (itemDef.stackable) {
           if (addStackable(state, drop.itemId, totalQty)) {
             summary.gainedItems[drop.itemId] = (summary.gainedItems[drop.itemId] || 0) + totalQty;
+          } else {
+            summary.lostItems[drop.itemId] = (summary.lostItems[drop.itemId] || 0) + totalQty;
           }
         } else {
           let added = 0;
@@ -420,6 +430,9 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
           if (added > 0) {
             summary.gainedItems[drop.itemId] = (summary.gainedItems[drop.itemId] || 0) + added;
           }
+          if (added < totalQty) {
+            summary.lostItems[drop.itemId] = (summary.lostItems[drop.itemId] || 0) + (totalQty - added);
+          }
         }
       }
 
@@ -428,6 +441,12 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
         summary.bossFirstDefeated = true;
       }
       summary.unlockedLayers = checkLayerUnlocks(state, gameData);
+    }
+
+    // 結算後 HP 要反映實際承傷與進食，否則口糧白吃、血量白掉
+    if (safeKills > 0 && sample.avgDamagePerKill > 0) {
+      const endHp = state.player.hp - safeKills * sample.avgDamagePerKill + foodNeeded * foodHealAmount;
+      state.player.hp = Math.max(1, Math.min(playerStats.maxHp, Math.round(endHp)));
     }
 
     if (summary.retreated) {

@@ -1,5 +1,13 @@
 export const SAVE_VERSION = 1;
 export const STORAGE_KEY = 'stratum_idle_save_v1';
+export const BACKUP_STORAGE_KEY = 'stratum_idle_save_backup_v1';
+const EQUIP_SLOTS = ['weapon', 'head', 'body', 'hands', 'feet', 'accessory'];
+
+function finiteNumber(v, fallback) { return typeof v === 'number' && Number.isFinite(v) ? v : fallback; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function nonNegInt(v, fallback = 0) { const n = finiteNumber(v, fallback); return Math.max(0, Math.floor(n)); }
+function stringOrNull(v) { return typeof v === 'string' && v.length > 0 ? v : null; }
+function stringArray(v) { return Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && x.length > 0))] : []; }
 
 const DEFAULT_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'combat'];
 
@@ -62,79 +70,166 @@ export function createInitialSaveState(nowMs = Date.now()) {
 }
 
 export function migrateSaveState(raw, nowMs = Date.now()) {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return createInitialSaveState(nowMs);
   }
 
   const base = createInitialSaveState(nowMs);
+  const rawMeta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+  const rawProg = raw.progression && typeof raw.progression === 'object' ? raw.progression : {};
+  const rawInv = raw.inventory && typeof raw.inventory === 'object' ? raw.inventory : {};
+  const rawPlayer = raw.player && typeof raw.player === 'object' ? raw.player : {};
+  const rawAction = raw.activeAction && typeof raw.activeAction === 'object' ? raw.activeAction : {};
+  const rawSettings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+
+  // 裝備實例：只保留形狀正確的條目，uid 以鍵名為準
+  const equipmentInstances = {};
+  if (rawInv.equipmentInstances && typeof rawInv.equipmentInstances === 'object') {
+    for (const [uid, inst] of Object.entries(rawInv.equipmentInstances)) {
+      if (!inst || typeof inst !== 'object') continue;
+      const itemId = stringOrNull(inst.itemId);
+      if (!itemId) continue;
+      equipmentInstances[uid] = {
+        uid,
+        itemId,
+        affixes: Array.isArray(inst.affixes) ? inst.affixes.filter((a) => a && typeof a === 'object') : [],
+      };
+    }
+  }
+
+  // 穿戴槽：值必須是存在的實例 uid，同一 uid 只能穿在一個槽
+  const equipped = { ...base.player.equipped };
+  const seenUids = new Set();
+  if (rawPlayer.equipped && typeof rawPlayer.equipped === 'object') {
+    for (const slot of EQUIP_SLOTS) {
+      const uid = stringOrNull(rawPlayer.equipped[slot]);
+      if (uid && equipmentInstances[uid] && !seenUids.has(uid)) {
+        equipped[slot] = uid;
+        seenUids.add(uid);
+      }
+    }
+  }
+
+  // nextEquipUid 必須大於所有既有 eq_N，避免新裝備撞號覆寫舊裝備
+  let maxUidNum = 0;
+  for (const uid of Object.keys(equipmentInstances)) {
+    const m = /^eq_(\d+)$/.exec(uid);
+    if (m) maxUidNum = Math.max(maxUidNum, Number(m[1]));
+  }
+  const nextEquipUid = Math.max(nonNegInt(rawInv.nextEquipUid, 1), maxUidNum + 1, 1);
+
+  const stackables = {};
+  if (rawInv.stackables && typeof rawInv.stackables === 'object') {
+    for (const [itemId, qty] of Object.entries(rawInv.stackables)) {
+      if (Number.isInteger(qty) && qty > 0) stackables[itemId] = qty;
+    }
+  }
+
+  const rawFood = rawPlayer.foodSlot && typeof rawPlayer.foodSlot === 'object' ? rawPlayer.foodSlot : {};
+  const rawPotion = rawPlayer.potionSlot && typeof rawPlayer.potionSlot === 'object' ? rawPlayer.potionSlot : {};
+  const rawCombat = rawAction.combatState && typeof rawAction.combatState === 'object' ? rawAction.combatState : null;
+  const actionType = ['idle', 'skill', 'combat'].includes(rawAction.type) ? rawAction.type : 'idle';
 
   const state = {
-    ...base,
     saveVersion: SAVE_VERSION,
     meta: {
-      ...base.meta,
-      ...(raw.meta || {}),
+      createdAt: finiteNumber(rawMeta.createdAt, nowMs),
+      lastSavedAt: finiteNumber(rawMeta.lastSavedAt, nowMs),
+      totalPlayTimeMs: nonNegInt(rawMeta.totalPlayTimeMs, 0),
     },
     progression: {
-      ...base.progression,
-      ...(raw.progression || {}),
-      unlockedLayers: Array.isArray(raw.progression?.unlockedLayers) && raw.progression.unlockedLayers.length > 0
-        ? [...new Set(raw.progression.unlockedLayers)]
-        : ['layer_1'],
-      defeatedBosses: Array.isArray(raw.progression?.defeatedBosses)
-        ? [...new Set(raw.progression.defeatedBosses)]
-        : [],
+      gold: nonNegInt(rawProg.gold, 0),
+      unlockedLayers: stringArray(rawProg.unlockedLayers).length > 0 ? stringArray(rawProg.unlockedLayers) : ['layer_1'],
+      defeatedBosses: stringArray(rawProg.defeatedBosses),
     },
     skills: { ...base.skills },
     inventory: {
-      ...base.inventory,
-      ...(raw.inventory || {}),
-      stackables: {},
-      equipmentInstances: { ...(raw.inventory?.equipmentInstances || {}) },
+      capacity: clamp(nonNegInt(rawInv.capacity, base.inventory.capacity) || base.inventory.capacity, 1, 10000),
+      nextEquipUid,
+      stackables,
+      equipmentInstances,
     },
     player: {
-      ...base.player,
-      ...(raw.player || {}),
-      equipped: {
-        ...base.player.equipped,
-        ...(raw.player?.equipped || {}),
-      },
+      hp: clamp(finiteNumber(rawPlayer.hp, base.player.hp), 0, 1e9),
+      equipped,
       foodSlot: {
-        ...base.player.foodSlot,
-        ...(raw.player?.foodSlot || {}),
+        itemId: stringOrNull(rawFood.itemId),
+        autoEatThreshold: clamp(finiteNumber(rawFood.autoEatThreshold, 0.4), 0.1, 0.9),
       },
       potionSlot: {
-        ...base.player.potionSlot,
-        ...(raw.player?.potionSlot || {}),
+        itemId: stringOrNull(rawPotion.itemId),
+        remainingCharges: nonNegInt(rawPotion.remainingCharges, 0),
       },
     },
     activeAction: {
-      ...base.activeAction,
-      ...(raw.activeAction || {}),
+      type: actionType,
+      skillId: stringOrNull(rawAction.skillId),
+      recipeId: stringOrNull(rawAction.recipeId),
+      monsterId: stringOrNull(rawAction.monsterId),
+      progressMs: nonNegInt(rawAction.progressMs, 0),
+      combatState: rawCombat
+        ? {
+            monsterHp: clamp(finiteNumber(rawCombat.monsterHp, 0), 0, 1e12),
+            playerAttackTimerMs: nonNegInt(rawCombat.playerAttackTimerMs, 0),
+            monsterAttackTimerMs: nonNegInt(rawCombat.monsterAttackTimerMs, 0),
+            respawnTimerMs: nonNegInt(rawCombat.respawnTimerMs, 0),
+            inRespawn: rawCombat.inRespawn === true,
+          }
+        : null,
     },
-    golems: Array.isArray(raw.golems) ? raw.golems : [],
+    golems: Array.isArray(raw.golems) ? raw.golems.filter((g) => g && typeof g === 'object') : [],
     settings: {
-      ...base.settings,
-      ...(raw.settings || {}),
+      offlineCapHours: clamp(finiteNumber(rawSettings.offlineCapHours, 24), 0, 24),
+      autoRetreatOnLowFood: rawSettings.autoRetreatOnLowFood !== false,
     },
   };
 
   for (const skillId of DEFAULT_SKILLS) {
     const src = raw.skills?.[skillId];
+    const mastery = {};
+    if (src?.mastery && typeof src.mastery === 'object') {
+      for (const [recipeId, entry] of Object.entries(src.mastery)) {
+        if (!entry || typeof entry !== 'object') continue;
+        mastery[recipeId] = {
+          level: clamp(Math.floor(finiteNumber(entry.level, 1)) || 1, 1, 99),
+          xp: Math.max(0, finiteNumber(entry.xp, 0)),
+        };
+      }
+    }
     state.skills[skillId] = {
-      level: Number.isInteger(src?.level) && src.level >= 1 ? src.level : 1,
-      xp: typeof src?.xp === 'number' && src.xp >= 0 ? src.xp : 0,
-      masteryPoolXp: typeof src?.masteryPoolXp === 'number' && src.masteryPoolXp >= 0 ? src.masteryPoolXp : 0,
-      mastery: src?.mastery && typeof src.mastery === 'object' ? { ...src.mastery } : {},
+      level: clamp(Math.floor(finiteNumber(src?.level, 1)) || 1, 1, 99),
+      xp: Math.max(0, finiteNumber(src?.xp, 0)),
+      masteryPoolXp: Math.max(0, finiteNumber(src?.masteryPoolXp, 0)),
+      mastery,
     };
   }
 
-  for (const [itemId, qty] of Object.entries(raw.inventory?.stackables || {})) {
-    if (Number.isInteger(qty) && qty > 0) {
-      state.inventory.stackables[itemId] = qty;
+  return state;
+}
+
+/**
+ * 依靜態資料表清除存檔中不存在的物品／錯槽穿戴，
+ * 避免未知物品在倉庫看不到、賣不掉卻照樣佔格位。
+ */
+export function pruneUnknownItems(state, gameData) {
+  if (!gameData?.items) return state;
+  for (const itemId of Object.keys(state.inventory.stackables)) {
+    if (!gameData.items[itemId]?.stackable) delete state.inventory.stackables[itemId];
+  }
+  for (const [uid, inst] of Object.entries(state.inventory.equipmentInstances)) {
+    if (!gameData.items[inst.itemId]?.equipment) delete state.inventory.equipmentInstances[uid];
+  }
+  for (const slot of EQUIP_SLOTS) {
+    const uid = state.player.equipped[slot];
+    if (!uid) continue;
+    const inst = state.inventory.equipmentInstances[uid];
+    if (!inst || gameData.items[inst.itemId]?.equipment?.slot !== slot) {
+      state.player.equipped[slot] = null;
     }
   }
-
+  if (state.player.foodSlot.itemId && !gameData.items[state.player.foodSlot.itemId]?.consumable) {
+    state.player.foodSlot.itemId = null;
+  }
   return state;
 }
 
@@ -178,16 +273,20 @@ export function importSaveBase64(base64Str, nowMs = Date.now()) {
 
 export function saveToLocalStorage(state, storage = globalThis.localStorage, nowMs = Date.now()) {
   if (!storage) return false;
-  state.meta.lastSavedAt = nowMs;
-  storage.setItem(STORAGE_KEY, JSON.stringify(state));
-  return true;
+  try {
+    state.meta.lastSavedAt = nowMs;
+    storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function loadFromLocalStorage(storage = globalThis.localStorage, nowMs = Date.now()) {
   if (!storage) return null;
-  const raw = storage.getItem(STORAGE_KEY);
-  if (!raw) return null;
   try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) return null;
     return migrateSaveState(JSON.parse(raw), nowMs);
   } catch {
     return null;
@@ -196,6 +295,21 @@ export function loadFromLocalStorage(storage = globalThis.localStorage, nowMs = 
 
 export function clearLocalStorage(storage = globalThis.localStorage) {
   if (!storage) return false;
-  storage.removeItem(STORAGE_KEY);
-  return true;
+  try {
+    storage.removeItem(STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 匯入／重置前把目前存檔備份到備份鍵，失敗不阻擋主流程。 */
+export function backupToLocalStorage(state, storage = globalThis.localStorage) {
+  if (!storage) return false;
+  try {
+    storage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
 }

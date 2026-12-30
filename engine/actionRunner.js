@@ -177,10 +177,12 @@ export function sellItem(state, { itemId = null, uid = null, qty = 1 }, gameData
  * 檢查是否擁有足夠原料執行一次配方
  */
 export function hasRecipeInputs(state, recipe) {
+  const needed = new Map();
   for (const input of recipe.inputs || []) {
-    if (getItemCount(state, input.itemId) < input.qty) {
-      return false;
-    }
+    needed.set(input.itemId, (needed.get(input.itemId) || 0) + input.qty);
+  }
+  for (const [itemId, qty] of needed) {
+    if (getItemCount(state, itemId) < qty) return false;
   }
   return true;
 }
@@ -193,11 +195,13 @@ export function canFitRecipeOutputs(state, recipe, gameData) {
   const usedSlots = getUsedInventorySlots(state);
   let freedSlots = 0;
 
+  const inputTotals = new Map();
   for (const input of recipe.inputs || []) {
-    const owned = getItemCount(state, input.itemId);
-    if (owned > 0 && owned === input.qty) {
-      freedSlots += 1;
-    }
+    inputTotals.set(input.itemId, (inputTotals.get(input.itemId) || 0) + input.qty);
+  }
+  for (const [itemId, totalQty] of inputTotals) {
+    const owned = getItemCount(state, itemId);
+    if (owned > 0 && owned === totalQty) freedSlots += 1;
   }
 
   let neededSlots = 0;
@@ -209,7 +213,7 @@ export function canFitRecipeOutputs(state, recipe, gameData) {
     if (itemDef.stackable) {
       const currentlyOwned = getItemCount(state, output.itemId);
       const consumedCompletely = (recipe.inputs || []).some(
-        (inp) => inp.itemId === output.itemId && currentlyOwned === inp.qty
+        (inp) => inp.itemId === output.itemId && currentlyOwned === (inputTotals.get(output.itemId) || 0)
       );
       if ((currentlyOwned === 0 || consumedCompletely) && !countedNewStackables.has(output.itemId)) {
         countedNewStackables.add(output.itemId);
@@ -300,7 +304,8 @@ export function addRecipeMasteryXp(state, skillId, recipeId, masteryXpGain) {
     }
   }
 
-  const poolGained = Math.floor(masteryXpGain * MASTERY_POOL_RATIO);
+  // 公共池照規格精確累積 25%（含小數），顯示時才取整；逐次 floor 會只剩約 20%
+  const poolGained = masteryXpGain * MASTERY_POOL_RATIO;
   skill.masteryPoolXp = (skill.masteryPoolXp || 0) + poolGained;
 
   return { masteryLevelsGained, poolGained };
