@@ -1,0 +1,224 @@
+{
+  "mine_crude_iron": {
+    "id": "mine_crude_iron",
+    "skillId": "mining",
+    "layerId": "layer_1",
+    "name": "開採粗鐵礦脈",
+    "reqLevel": 1,
+    "baseTimeMs": 3000,
+    "xp": 15,
+    "masteryXp": 10,
+    "inputs": [],
+    "outputs": [{ "itemId": "ore_crude_iron", "qty": 1, "chance": 1.0 }]
+  },
+  "mine_moss_copper": {
+    "id": "mine_moss_copper",
+    "skillId": "mining",
+    "layerId": "layer_1",
+    "name": "開採苔銅礦脈",
+    "reqLevel": 4,
+    "baseTimeMs": 3600,
+    "xp": 28,
+    "masteryXp": 16,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "ore_moss_copper", "qty": 1, "chance": 1.0 },
+      { "itemId": "ore_crude_iron", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "forage_moss_wood": {
+    "id": "forage_moss_wood",
+    "skillId": "foraging",
+    "layerId": "layer_1",
+    "name": "採伐苔林木",
+    "reqLevel": 1,
+    "baseTimeMs": 2600,
+    "xp": 14,
+    "masteryXp": 10,
+    "inputs": [],
+    "outputs": [{ "itemId": "wood_moss", "qty": 1, "chance": 1.0 }]
+  },
+  "forage_glow_shroom": {
+    "id": "forage_glow_shroom",
+    "skillId": "foraging",
+    "layerId": "layer_1",
+    "name": "採集微光菇",
+    "reqLevel": 1,
+    "baseTimeMs": 2800,
+    "xp": 16,
+    "masteryXp": 10,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "mat_glow_shroom", "qty": 1, "chance": 1.0 },
+      { "itemId": "mat_cave_berry", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "forage_cave_berry": {
+    "id": "forage_cave_berry",
+    "skillId": "foraging",
+    "layerId": "layer_1",
+    "name": "採摘洞穴漿果",
+    "reqLevel": 3,
+    "baseTimeMs": 3100,
+    "xp": 24,
+    "masteryXp": 15,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "mat_cave_berry", "qty": 1, "chance": 1.0 },
+      { "itemId": "mat_glow_shroom", "qty": 1, "chance": 0.2 }
+    ]
+  },
+  "smith_crude_iron_sword": {
+    "id": "smith_crude_iron_sword",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "鍛造粗鐵短劍",
+    "reqLevel": 1,
+    "baseTimeMs": 4000,
+    "xp": 35,
+    "masteryXp": 25,
+    "inputs": [
+      { "itemId": "ore_crude_iron", "qty": 4 },
+      { "itemId": "wood_moss", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_crude_iron_sword", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_moss_gloves": {
+    "id": "smith_moss_gloves",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "編鍛苔織護手",
+    "reqLevel": 1,
+    "baseTimeMs": 3400,
+    "xp": 28,
+    "masteryXp": 20,
+    "inputs": [
+      { "itemId": "wood_moss", "qty": 3 },
+      { "itemId": "ore_crude_iron", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_moss_gloves", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_moss_boots": {
+    "id": "smith_moss_boots",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "製作苔林長靴",
+    "reqLevel": 2,
+    "baseTimeMs": 3600,
+    "xp": 34,
+    "masteryXp": 22,
+    "inputs": [
+      { "itemId": "wood_moss", "qty": 4 },
+      { "itemId": "ore_crude_iron", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_moss_boots", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_crude_iron_helm": {
+    "id": "smith_crude_iron_helm",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "鍛造粗鐵頭盔",
+    "reqLevel": 2,
+    "baseTimeMs": 4200,
+    "xp": 45,
+    "masteryXp": 26,
+    "inputs": [
+      { "itemId": "ore_crude_iron", "qty": 5 },
+      { "itemId": "wood_moss", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_crude_iron_helm", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_crude_iron_plate": {
+    "id": "smith_crude_iron_plate",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "鍛造粗鐵胸甲",
+    "reqLevel": 3,
+    "baseTimeMs": 4800,
+    "xp": 60,
+    "masteryXp": 32,
+    "inputs": [
+      { "itemId": "ore_crude_iron", "qty": 7 },
+      { "itemId": "wood_moss", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_crude_iron_plate", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_copper_blade": {
+    "id": "smith_copper_blade",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "鍛造苔銅長劍",
+    "reqLevel": 5,
+    "baseTimeMs": 5200,
+    "xp": 80,
+    "masteryXp": 40,
+    "inputs": [
+      { "itemId": "ore_moss_copper", "qty": 6 },
+      { "itemId": "ore_crude_iron", "qty": 4 },
+      { "itemId": "wood_moss", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_copper_blade", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_crab_charm": {
+    "id": "smith_crab_charm",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "雕琢蟹殼護符",
+    "reqLevel": 6,
+    "baseTimeMs": 5000,
+    "xp": 95,
+    "masteryXp": 45,
+    "inputs": [
+      { "itemId": "mat_crab_shell", "qty": 2 },
+      { "itemId": "ore_moss_copper", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_crab_charm", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_moss_stew": {
+    "id": "cook_moss_stew",
+    "skillId": "cooking",
+    "layerId": "layer_1",
+    "name": "熬煮菌菇燉湯",
+    "reqLevel": 1,
+    "baseTimeMs": 2800,
+    "xp": 20,
+    "masteryXp": 12,
+    "inputs": [
+      { "itemId": "mat_glow_shroom", "qty": 2 },
+      { "itemId": "wood_moss", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "food_moss_stew", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_berry_skewers": {
+    "id": "cook_berry_skewers",
+    "skillId": "cooking",
+    "layerId": "layer_1",
+    "name": "炭烤漿果串",
+    "reqLevel": 3,
+    "baseTimeMs": 3200,
+    "xp": 34,
+    "masteryXp": 18,
+    "inputs": [
+      { "itemId": "mat_cave_berry", "qty": 2 },
+      { "itemId": "mat_glow_shroom", "qty": 1 },
+      { "itemId": "wood_moss", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "food_berry_skewers", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_crab_chowder": {
+    "id": "cook_crab_chowder",
+    "skillId": "cooking",
+    "layerId": "layer_1",
+    "name": "燉煮蟹肉濃湯",
+    "reqLevel": 5,
+    "baseTimeMs": 3800,
+    "xp": 58,
+    "masteryXp": 30,
+    "inputs": [
+      { "itemId": "mat_crab_shell", "qty": 1 },
+      { "itemId": "mat_glow_shroom", "qty": 2 },
+      { "itemId": "mat_cave_berry", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "food_crab_chowder", "qty": 1, "chance": 1.0 }]
+  }
+}
