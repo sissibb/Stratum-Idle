@@ -1,0 +1,294 @@
+import {
+  calcHitDamage,
+  calcMitigatedDamage,
+  calcEffectiveHitChance,
+  derivePlayerStats,
+} from './formulas.js';
+import {
+  addSkillXp,
+  addStackable,
+  addEquipmentInstance,
+  removeStackable,
+  getItemCount,
+  stopAction,
+} from './actionRunner.js';
+
+export function checkLayerUnlocks(state, gameData) {
+  const newlyUnlocked = [];
+  for (const layer of Object.values(gameData.layers)) {
+    if (state.progression.unlockedLayers.includes(layer.id)) continue;
+    const cond = layer.unlockCondition;
+    if (!cond) {
+      state.progression.unlockedLayers.push(layer.id);
+      newlyUnlocked.push(layer.id);
+    } else if (cond.type === 'defeat_boss' && state.progression.defeatedBosses.includes(cond.targetId)) {
+      state.progression.unlockedLayers.push(layer.id);
+      newlyUnlocked.push(layer.id);
+    }
+  }
+  return newlyUnlocked;
+}
+
+export function tryAutoEat(state, derivedStats, gameData) {
+  let foodConsumed = 0;
+  let hpHealed = 0;
+
+  const foodId = state.player.foodSlot?.itemId;
+  if (!foodId || state.player.hp <= 0) {
+    return { foodConsumed, hpHealed };
+  }
+
+  const foodDef = gameData.items[foodId];
+  const healAmount = foodDef?.consumable?.healAmount || 0;
+  if (healAmount <= 0) {
+    return { foodConsumed, hpHealed };
+  }
+
+  const thresholdHp = derivedStats.maxHp * (state.player.foodSlot.autoEatThreshold ?? 0.4);
+  while (state.player.hp <= thresholdHp && state.player.hp < derivedStats.maxHp && getItemCount(state, foodId) > 0) {
+    removeStackable(state, foodId, 1);
+    const before = state.player.hp;
+    state.player.hp = Math.min(derivedStats.maxHp, state.player.hp + healAmount);
+    foodConsumed += 1;
+    hpHealed += state.player.hp - before;
+  }
+
+  return { foodConsumed, hpHealed };
+}
+
+export function startCombat(state, monsterId, gameData) {
+  const monster = gameData.monsters[monsterId];
+  if (!monster) return { ok: false, reason: 'invalid_monster' };
+  if (!state.progression.unlockedLayers.includes(monster.layerId)) {
+    return { ok: false, reason: 'layer_locked' };
+  }
+
+  const derived = derivePlayerStats(state, gameData);
+  if (state.player.hp <= 0) {
+    state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
+  } else if (state.player.hp > derived.maxHp) {
+    state.player.hp = derived.maxHp;
+  }
+
+  state.activeAction = {
+    type: 'combat',
+    skillId: 'combat',
+    recipeId: null,
+    monsterId,
+    progressMs: 0,
+    combatState: {
+      monsterHp: monster.stats.maxHp,
+      playerAttackTimerMs: 0,
+      monsterAttackTimerMs: 0,
+      respawnTimerMs: 0,
+      inRespawn: false,
+    },
+  };
+
+  return { ok: true };
+}
+
+function rollInt(min, max, rng) {
+  if (max <= min) return min;
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+export function grantMonsterRewards(state, monster, gameData, rng = Math.random) {
+  const xpRes = addSkillXp(state, 'combat', monster.combatXp);
+  const goldGained = rollInt(monster.goldRange[0], monster.goldRange[1], rng);
+  state.progression.gold += goldGained;
+
+  const gainedItems = {};
+  for (const drop of monster.drops || []) {
+    if (drop.chance < 1.0 && rng() >= drop.chance) continue;
+    const qty = rollInt(drop.minQty, drop.maxQty, rng);
+    const itemDef = gameData.items[drop.itemId];
+    if (!itemDef) continue;
+
+    if (itemDef.stackable) {
+      if (addStackable(state, drop.itemId, qty)) {
+        gainedItems[drop.itemId] = (gainedItems[drop.itemId] || 0) + qty;
+      }
+    } else {
+      for (let i = 0; i < qty; i += 1) {
+        const uid = addEquipmentInstance(state, drop.itemId);
+        if (uid) {
+          gainedItems[drop.itemId] = (gainedItems[drop.itemId] || 0) + 1;
+        }
+      }
+    }
+  }
+
+  let bossFirstDefeated = false;
+  if (monster.isBoss && !state.progression.defeatedBosses.includes(monster.id)) {
+    state.progression.defeatedBosses.push(monster.id);
+    bossFirstDefeated = true;
+  }
+  const unlockedLayers = checkLayerUnlocks(state, gameData);
+
+  return {
+    xpGained: monster.combatXp,
+    levelsGained: xpRes.levelsGained,
+    goldGained,
+    gainedItems,
+    bossFirstDefeated,
+    unlockedLayers,
+  };
+}
+
+export function tickCombat(state, dtMs, gameData, rng = Math.random) {
+  const result = {
+    kills: 0,
+    xpGained: 0,
+    levelsGained: 0,
+    goldGained: 0,
+    gainedItems: {},
+    foodConsumed: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    critsDealt: 0,
+    dodges: 0,
+    playerDied: false,
+    retreated: false,
+    bossFirstDefeated: false,
+    unlockedLayers: [],
+    events: [],
+  };
+
+  if (state.activeAction.type !== 'combat' || dtMs <= 0) {
+    return result;
+  }
+
+  const monster = gameData.monsters[state.activeAction.monsterId];
+  if (!monster) {
+    stopAction(state);
+    return result;
+  }
+
+  if (!state.activeAction.combatState) {
+    state.activeAction.combatState = {
+      monsterHp: monster.stats.maxHp,
+      playerAttackTimerMs: 0,
+      monsterAttackTimerMs: 0,
+      respawnTimerMs: 0,
+      inRespawn: false,
+    };
+  }
+
+  let remainingMs = Math.floor(dtMs);
+  const STEP_MS = 100;
+
+  while (remainingMs > 0 && state.activeAction.type === 'combat') {
+    const step = Math.min(remainingMs, STEP_MS);
+    remainingMs -= step;
+
+    const cs = state.activeAction.combatState;
+    const derived = derivePlayerStats(state, gameData);
+
+    if (cs.inRespawn) {
+      cs.respawnTimerMs += step;
+      if (cs.respawnTimerMs >= monster.respawnTimeMs) {
+        cs.inRespawn = false;
+        cs.respawnTimerMs = 0;
+        cs.monsterHp = monster.stats.maxHp;
+        cs.playerAttackTimerMs = 0;
+        cs.monsterAttackTimerMs = 0;
+      }
+      continue;
+    }
+
+    const preEat = tryAutoEat(state, derived, gameData);
+    result.foodConsumed += preEat.foodConsumed;
+
+    cs.playerAttackTimerMs += step;
+    cs.monsterAttackTimerMs += step;
+
+    if (cs.playerAttackTimerMs >= derived.attackSpeedMs) {
+      cs.playerAttackTimerMs -= derived.attackSpeedMs;
+      const playerHitChance = calcEffectiveHitChance(derived.accuracy, monster.stats.evasion || 0);
+      if (rng() < playerHitChance) {
+        let dmg = calcHitDamage(derived.attack, monster.stats.defense);
+        const isCrit = rng() < derived.critChance;
+        if (isCrit) {
+          dmg = Math.max(dmg + 1, Math.floor(dmg * derived.critMultiplier));
+          result.critsDealt += 1;
+        }
+        cs.monsterHp = Math.max(0, cs.monsterHp - dmg);
+        result.damageDealt += dmg;
+        result.events.push(
+          isCrit ? `💥 暴擊！你對${monster.name}造成 ${dmg} 點傷害` : `你對${monster.name}造成 ${dmg} 點傷害`
+        );
+      } else {
+        result.events.push(`你的攻擊被${monster.name}迴避了`);
+      }
+
+      if (cs.monsterHp <= 0) {
+        const rewards = grantMonsterRewards(state, monster, gameData, rng);
+        result.kills += 1;
+        result.xpGained += rewards.xpGained;
+        result.levelsGained += rewards.levelsGained;
+        result.goldGained += rewards.goldGained;
+        for (const [itemId, qty] of Object.entries(rewards.gainedItems)) {
+          result.gainedItems[itemId] = (result.gainedItems[itemId] || 0) + qty;
+        }
+        if (rewards.bossFirstDefeated) result.bossFirstDefeated = true;
+        if (rewards.unlockedLayers.length > 0) {
+          result.unlockedLayers.push(...rewards.unlockedLayers);
+        }
+        result.events.push(`擊敗 ${monster.name}！獲得 ${rewards.goldGained} 金幣與 ${rewards.xpGained} 經驗`);
+
+        cs.inRespawn = true;
+        cs.respawnTimerMs = 0;
+        cs.playerAttackTimerMs = 0;
+        cs.monsterAttackTimerMs = 0;
+        continue;
+      }
+    }
+
+    if (cs.monsterAttackTimerMs >= monster.stats.attackSpeedMs) {
+      cs.monsterAttackTimerMs -= monster.stats.attackSpeedMs;
+      const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, derived.evasion);
+      if (rng() < monHitChance) {
+        const dmg = calcMitigatedDamage(
+          monster.stats.attack,
+          derived.defense,
+          monster.damageType || 'physical',
+          derived.hazardResist
+        );
+        state.player.hp = Math.max(0, state.player.hp - dmg);
+        result.damageTaken += dmg;
+        result.events.push(`${monster.name}對你造成 ${dmg} 點傷害`);
+      } else {
+        result.dodges += 1;
+        result.events.push(`💨 你成功迴避了${monster.name}的攻擊`);
+      }
+
+      if (state.player.hp <= 0) {
+        result.playerDied = true;
+        result.events.push(`生命耗盡，緊急撤回營地休整！`);
+        state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
+        stopAction(state);
+        break;
+      }
+
+      const eatRes = tryAutoEat(state, derived, gameData);
+      result.foodConsumed += eatRes.foodConsumed;
+      if (eatRes.foodConsumed > 0) {
+        result.events.push(`自動進食回復了 ${eatRes.hpHealed} 點生命`);
+      } else if (
+        state.settings?.autoRetreatOnLowFood &&
+        state.player.hp <= derived.maxHp * (state.player.foodSlot.autoEatThreshold ?? 0.4)
+      ) {
+        const foodId = state.player.foodSlot.itemId;
+        if (!foodId || getItemCount(state, foodId) === 0) {
+          result.retreated = true;
+          result.events.push(`口糧不足且生命低於安全線，已自動撤退！`);
+          stopAction(state);
+          break;
+        }
+      }
+    }
+  }
+
+  return result;
+}

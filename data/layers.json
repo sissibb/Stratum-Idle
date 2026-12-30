@@ -1,0 +1,22 @@
+{
+  "layer_1": {
+    "id": "layer_1",
+    "order": 1,
+    "name": "淺層苔林",
+    "description": "潮濕微光覆蓋的淺層岩窟，蘊藏粗鐵礦脈、苔林木與多種洞窟菌菇。",
+    "unlockCondition": null,
+    "hazard": { "type": "none", "requirement": 0, "damagePctPerSec": 0 },
+    "monsterIds": ["mon_moss_slime", "mon_spore_beetle"],
+    "bossId": "boss_moss_crab"
+  },
+  "layer_2": {
+    "id": "layer_2",
+    "order": 2,
+    "name": "硫磺熔洞",
+    "description": "高溫硫磺蒸氣瀰漫的深層裂谷（V0.2 開放探索，需擊敗苔甲巨蟹解鎖標記）。",
+    "unlockCondition": { "type": "defeat_boss", "targetId": "boss_moss_crab" },
+    "hazard": { "type": "heat", "requirement": 25, "damagePctPerSec": 0.03 },
+    "monsterIds": [],
+    "bossId": ""
+  }
+}
