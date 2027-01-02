@@ -120,6 +120,32 @@ export function calcLayerHazardDps(layer, derivedStats) {
   };
 }
 
+export const BAG_BASE_CAPACITY = 40;
+export const BAG_EXPAND_STEP = 10;
+export const BAG_MAX_CAPACITY = 200;
+
+export function getBagExpandCost(currentCapacity = BAG_BASE_CAPACITY) {
+  const cap = Math.max(BAG_BASE_CAPACITY, Math.floor(currentCapacity));
+  if (cap >= BAG_MAX_CAPACITY) return null;
+  const stepsBought = Math.max(0, Math.floor((cap - BAG_BASE_CAPACITY) / BAG_EXPAND_STEP));
+  return Math.round((200 * Math.pow(1.65, stepsBought)) / 50) * 50;
+}
+
+export function getGearSkillSpeedBonus(state, gameData) {
+  const equipped = state?.player?.equipped || {};
+  const instances = state?.inventory?.equipmentInstances || {};
+  if (!gameData?.items) return 0;
+  let total = 0;
+  for (const uid of Object.values(equipped)) {
+    if (!uid) continue;
+    const inst = instances[uid];
+    if (!inst) continue;
+    const itemDef = gameData.items[inst.itemId];
+    total += itemDef?.equipment?.stats?.actionSpeedBonus || 0;
+  }
+  return Math.max(0, Math.min(0.5, Number(total.toFixed(4))));
+}
+
 export function derivePlayerStats(state, gameData) {
   const combatLevel = state.skills?.combat?.level ?? 1;
 
@@ -137,6 +163,7 @@ export function derivePlayerStats(state, gameData) {
   let gearAccuracy = 0;
   let gearEvasion = 0;
   let gearCritChance = 0;
+  let gearSkillSpeedBonus = 0;
   let attackSpeedMs = BASE_UNARMED_SPEED_MS;
 
   const hazardResist = {
@@ -163,6 +190,7 @@ export function derivePlayerStats(state, gameData) {
     gearAccuracy += stats.accuracy || 0;
     gearEvasion += stats.evasion || 0;
     gearCritChance += stats.critChance || 0;
+    gearSkillSpeedBonus += stats.actionSpeedBonus || 0;
 
     if (slot === 'weapon' && typeof stats.attackSpeedMs === 'number' && stats.attackSpeedMs >= MIN_ACTION_TIME_MS) {
       attackSpeedMs = stats.attackSpeedMs;
@@ -200,6 +228,7 @@ export function derivePlayerStats(state, gameData) {
   const accuracy = Math.max(0.15, Math.min(0.98, Number((baseAccuracy + gearAccuracy + potionAccuracy).toFixed(4))));
   const evasion = Math.max(0, Math.min(0.6, Number((baseEvasion + gearEvasion + potionEvasion).toFixed(4))));
   const critChance = Math.max(0, Math.min(0.6, Number((baseCritChance + gearCritChance + potionCritChance).toFixed(4))));
+  const skillSpeedBonus = Math.max(0, Math.min(0.5, Number(gearSkillSpeedBonus.toFixed(4))));
   const defenseMitigation = Math.floor(0.5 * defense);
 
   return {
@@ -212,6 +241,7 @@ export function derivePlayerStats(state, gameData) {
     evasion,
     critChance,
     critMultiplier,
+    skillSpeedBonus,
     hazardResist,
     activePotionId: potDef?.id || null,
     breakdown: {
@@ -233,6 +263,7 @@ export function derivePlayerStats(state, gameData) {
       baseCritChance,
       gearCritChance,
       potionCritChance,
+      gearSkillSpeedBonus: skillSpeedBonus,
     },
   };
 }

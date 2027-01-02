@@ -106,6 +106,7 @@ export function formatEquipStats(equipment = {}) {
   if (stats.accuracy) parts.push(`命中 ${formatPct(stats.accuracy, true)}`);
   if (stats.evasion) parts.push(`迴避 ${formatPct(stats.evasion, true)}`);
   if (stats.critChance) parts.push(`暴擊 ${formatPct(stats.critChance, true)}`);
+  if (stats.actionSpeedBonus) parts.push(`生活耗時 -${Math.round(stats.actionSpeedBonus * 100)}%`);
   if (stats.attackSpeedMs) parts.push(`攻速 ${(stats.attackSpeedMs / 1000).toFixed(1)}s`);
 
   for (const [k, v] of Object.entries(resists)) {
@@ -139,6 +140,7 @@ export function computeEquipDiff(candidateEquip, currentEquip) {
   pushNum('命中', cStats.accuracy, wStats.accuracy, true);
   pushNum('迴避', cStats.evasion, wStats.evasion, true);
   pushNum('暴擊', cStats.critChance, wStats.critChance, true);
+  pushNum('生活加速', cStats.actionSpeedBonus, wStats.actionSpeedBonus, true);
 
   if (candidateEquip?.slot === 'weapon') {
     const nextSpd = cStats.attackSpeedMs || 2400;

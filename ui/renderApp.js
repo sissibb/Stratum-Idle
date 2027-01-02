@@ -1,4 +1,8 @@
 import {
+  BAG_EXPAND_STEP,
+  BAG_MAX_CAPACITY,
+  getBagExpandCost,
+  ensureLoadouts,
   getUsedInventorySlots,
   getEquippedUidSet,
   getItemCount,
@@ -41,7 +45,57 @@ const LIFE_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy'];
 const QUEUE_QUICK_COUNTS = [10, 50, 100, 200];
 
 /**
- * 渲染角色詳細屬性面板（攻擊、命中、暴擊、防禦減傷、迴避、四系屬性抵抗，含秘藥加成）
+ * 將倉庫中未穿戴裝備整理分組：無詞綴同款裝備合併為單一項目（顯示 ×N），有詞綴者獨立列出
+ */
+function groupBagEquipment(state, gameData, slotFilter = null) {
+  const equippedSet = getEquippedUidSet(state);
+  const plainGroups = new Map();
+  const uniques = [];
+
+  for (const [uid, inst] of Object.entries(state.inventory.equipmentInstances || {})) {
+    if (!inst || equippedSet.has(uid)) continue;
+    const def = gameData.items[inst.itemId];
+    if (!def?.equipment) continue;
+    if (slotFilter && def.equipment.slot !== slotFilter) continue;
+
+    const isPlain = !inst.affixes || inst.affixes.length === 0;
+    if (isPlain) {
+      if (!plainGroups.has(inst.itemId)) {
+        plainGroups.set(inst.itemId, {
+          type: 'equipment_group',
+          itemId: inst.itemId,
+          def,
+          uids: [],
+          qty: 0,
+        });
+      }
+      const g = plainGroups.get(inst.itemId);
+      g.uids.push(uid);
+      g.qty += 1;
+    } else {
+      uniques.push({
+        type: 'equipment_unique',
+        uid,
+        itemId: inst.itemId,
+        def,
+        qty: 1,
+      });
+    }
+  }
+
+  const list = [...plainGroups.values(), ...uniques];
+  list.sort((a, b) => {
+    const tierDiff = (b.def.tier || 1) - (a.def.tier || 1);
+    if (tierDiff !== 0) return tierDiff;
+    const scoreA = (a.def.equipment.stats?.attack || 0) + (a.def.equipment.stats?.defense || 0);
+    const scoreB = (b.def.equipment.stats?.attack || 0) + (b.def.equipment.stats?.defense || 0);
+    return scoreB - scoreA;
+  });
+  return list;
+}
+
+/**
+ * 渲染角色詳細屬性面板（攻擊、命中、暴擊、防禦減傷、迴避、生活加速、四系屬性抵抗，含秘藥加成）
  */
 function renderDetailedStatsPanel(state, derivedStats, gameData) {
   const b = derivedStats.breakdown;
@@ -89,7 +143,7 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
       </div>
       <div class="stats-columns">
         <div class="stats-col">
-          <div class="stats-col-title">進攻屬性</div>
+          <div class="stats-col-title">進攻與生活</div>
           <div class="stat-row">
             <span>攻擊力</span>
             <strong>${derivedStats.attack} <span class="muted small-text">(${b.baseAttack} + ${b.gearAttack}${potSuffix(b.potionAttack)})</span></strong>
@@ -105,6 +159,10 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
           <div class="stat-row">
             <span>暴擊率 ／ 倍率</span>
             <strong>${formatPct(derivedStats.critChance)} ／ ${derivedStats.critMultiplier}×</strong>
+          </div>
+          <div class="stat-row">
+            <span>裝備生活加速</span>
+            <strong>${derivedStats.skillSpeedBonus > 0 ? `-${Math.round(derivedStats.skillSpeedBonus * 100)}% 耗時` : '0%'}</strong>
           </div>
         </div>
 
@@ -378,18 +436,67 @@ export function mountApp(rootEl, store) {
     } else if (action === 'rest-camp') {
       store.restAtCamp();
     } else if (action === 'equip-item') {
+      forceMainRender = true;
       store.equip(btn.dataset.uid);
+    } else if (action === 'equip-from-picker') {
+      forceMainRender = true;
+      const res = store.equip(btn.dataset.uid);
+      if (res.ok) store.setEquipPickerSlot(null);
     } else if (action === 'unequip-slot') {
+      forceMainRender = true;
       store.unequip(btn.dataset.slot);
-    } else if (action === 'sell-stackable') {
-      store.sell({ itemId: btn.dataset.itemId, qty: Number(btn.dataset.qty || 1) });
-    } else if (action === 'sell-equip') {
-      store.sell({ uid: btn.dataset.uid });
-    } else if (action === 'set-food') {
-      store.setFoodSlot(btn.dataset.itemId);
+    } else if (action === 'open-equip-picker') {
+      store.setEquipPickerSlot(btn.dataset.slot);
+    } else if (action === 'close-equip-picker') {
+      if (btn.dataset.backdropOnly === '1' && e.target !== btn) return;
+      store.setEquipPickerSlot(null);
+    } else if (action === 'switch-skill-layer') {
+      forceMainRender = true;
+      store.setSkillLayerTab(btn.dataset.skillId, btn.dataset.layerId);
+    } else if (action === 'switch-combat-layer') {
+      forceMainRender = true;
+      store.setCombatLayerTab(btn.dataset.layerId);
+    } else if (action === 'switch-inv-subtab') {
+      forceMainRender = true;
+      store.setInventorySubTab(btn.dataset.subtab);
     } else if (action === 'filter-inv') {
       forceMainRender = true;
       store.setInventoryFilter(btn.dataset.filter);
+    } else if (action === 'filter-inv-tier') {
+      forceMainRender = true;
+      store.setInventoryTierFilter(btn.dataset.tier);
+    } else if (action === 'expand-bag') {
+      forceMainRender = true;
+      store.expandBag();
+    } else if (action === 'sell-stackable') {
+      store.sell({ itemId: btn.dataset.itemId, qty: Number(btn.dataset.qty || 1) });
+    } else if (action === 'sell-equip') {
+      forceMainRender = true;
+      store.sell({ uid: btn.dataset.uid });
+    } else if (action === 'sell-equip-batch') {
+      forceMainRender = true;
+      store.sellPlainEquipBatch(btn.dataset.itemId, Number(btn.dataset.qty || 1));
+    } else if (action === 'sell-dup-equip') {
+      forceMainRender = true;
+      store.sellDuplicateEquip();
+    } else if (action === 'apply-loadout') {
+      forceMainRender = true;
+      store.applyLoadout(btn.dataset.loadoutId);
+    } else if (action === 'save-loadout') {
+      forceMainRender = true;
+      store.saveLoadout(btn.dataset.loadoutId);
+    } else if (action === 'rename-loadout') {
+      const current = btn.dataset.currentName || '';
+      const next = window.prompt('請輸入新的配裝套組名稱（最多 16 字）：', current);
+      if (next !== null && next.trim()) {
+        forceMainRender = true;
+        store.renameLoadout(btn.dataset.loadoutId, next);
+      }
+    } else if (action === 'clear-loadout') {
+      forceMainRender = true;
+      store.clearLoadout(btn.dataset.loadoutId);
+    } else if (action === 'set-food') {
+      store.setFoodSlot(btn.dataset.itemId);
     } else if (action === 'save-now') {
       store.saveNow(false);
     } else if (action === 'open-save-modal') {
@@ -439,6 +546,9 @@ export function mountApp(rootEl, store) {
     } else if (target.matches('[data-bind="auto-retreat-check"]')) {
       forceMainRender = true;
       store.toggleAutoRetreat(target.checked);
+    } else if (target.matches('[data-bind="loadout-consumables-check"]')) {
+      forceMainRender = true;
+      store.toggleLoadoutConsumables(target.dataset.loadoutId, target.checked);
     } else if (target.matches('[data-bind="queue-loop-check"]')) {
       forceMainRender = true;
       store.setQueueLoop(target.checked);
@@ -647,7 +757,7 @@ export function mountApp(rootEl, store) {
     topBarEl.innerHTML = `
       <div class="brand">
         <span class="brand-title">層界拾荒錄</span>
-        <span class="brand-tag">Stratum Idle V0.2</span>
+        <span class="brand-tag">Stratum Idle V0.2.1</span>
       </div>
 
       <div class="top-activity" data-fx-anchor="top-activity">
@@ -826,7 +936,7 @@ export function mountApp(rootEl, store) {
   }
 
   function renderSkillView(snap, skillId) {
-    const { state, gameData } = snap;
+    const { state, gameData, uiState } = snap;
     const skill = state.skills[skillId];
     const meta = SKILL_META[skillId];
     const nextXp = xpForNextLevel(skill.level);
@@ -847,7 +957,42 @@ export function mountApp(rootEl, store) {
     const equippedPotCharges = state.player.potionSlot?.remainingCharges || 0;
     const equippedPotStock = equippedPotId ? getItemCount(state, equippedPotId) : 0;
 
-    const recipes = getRecipesForSkill(gameData, skillId);
+    const allRecipes = getRecipesForSkill(gameData, skillId);
+    const skillLayers = Object.values(gameData.layers)
+      .sort((a, b) => a.order - b.order)
+      .filter((layer) => allRecipes.some((r) => r.layerId === layer.id));
+
+    const savedLayerTab = uiState.skillLayerTabs?.[skillId];
+    const activeRecipeLayer =
+      state.activeAction.type === 'skill' && state.activeAction.skillId === skillId
+        ? gameData.recipes[state.activeAction.recipeId]?.layerId
+        : null;
+    const activeLayerTab =
+      savedLayerTab === 'all' || skillLayers.some((l) => l.id === savedLayerTab)
+        ? savedLayerTab
+        : activeRecipeLayer && skillLayers.some((l) => l.id === activeRecipeLayer)
+          ? activeRecipeLayer
+          : skillLayers[0]?.id || 'all';
+
+    const recipes = activeLayerTab === 'all' ? allRecipes : allRecipes.filter((r) => r.layerId === activeLayerTab);
+
+    const layerSubTabsHtml = `
+      <div class="sub-tab-bar" role="tablist" aria-label="層界分頁">
+        ${skillLayers
+          .map((layer) => {
+            const unlockedLayer = state.progression.unlockedLayers.includes(layer.id);
+            const cnt = allRecipes.filter((r) => r.layerId === layer.id).length;
+            const isAct = activeLayerTab === layer.id;
+            return `<button class="sub-tab-btn ${isAct ? 'active' : ''} ${!unlockedLayer ? 'sub-tab-locked' : ''}" data-action="switch-skill-layer" data-skill-id="${skillId}" data-layer-id="${layer.id}">
+              ${unlockedLayer ? '' : '🔒 '}第 ${layer.order} 層 ${escapeHtml(layer.name)} <span class="sub-tab-count">${cnt}</span>
+            </button>`;
+          })
+          .join('')}
+        <button class="sub-tab-btn ${activeLayerTab === 'all' ? 'active' : ''}" data-action="switch-skill-layer" data-skill-id="${skillId}" data-layer-id="all">
+          全部 <span class="sub-tab-count">${allRecipes.length}</span>
+        </button>
+      </div>
+    `;
 
     const cardsHtml = recipes
       .map((recipe) => {
@@ -1067,6 +1212,7 @@ export function mountApp(rootEl, store) {
         </div>
       </div>
 
+      ${layerSubTabsHtml}
       <div class="card-grid">${cardsHtml}</div>
     `;
   }
@@ -1283,7 +1429,7 @@ export function mountApp(rootEl, store) {
   }
 
   function renderCombatView(snap) {
-    const { state, gameData, derivedStats, combatLogs } = snap;
+    const { state, gameData, derivedStats, combatLogs, uiState } = snap;
     const m = computeLiveMetrics(snap);
     const combatSkill = state.skills.combat;
     const nextXp = xpForNextLevel(combatSkill.level);
@@ -1476,42 +1622,71 @@ export function mountApp(rootEl, store) {
       `;
     };
 
-    const layer1CardsHtml = layer1Monsters.map(renderMonsterCard).join('');
-    const layer2SectionHtml = layer2Unlocked
-      ? `
-        <h3 class="section-title">第 2 層：${escapeHtml(layer2.name)}</h3>
-        <div class="hazard-banner ${layer2Hazard.active ? 'hazard-active' : 'hazard-safe'}">
-          <div>
-            <strong>🔥 環境減益：硫磺高溫（需求高溫抗性 ${layer2.hazard.requirement}）</strong>
-            <div class="small-text">
-              ${
-                layer2Hazard.active
-                  ? `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong>，戰鬥中每秒承受 <strong>-${layer2Hazard.dps} HP</strong> 環境灼燒！建議裝備「耐熱秘藥」(+15) 或鍛造第 2 層耐炎裝備。`
-                  : `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong> — ✅ 已達門檻，完全免疫環境灼燒！`
-              }
-            </div>
-          </div>
-          <span class="badge ${layer2Hazard.active ? 'badge-danger' : 'badge-ok'}">${layer2Hazard.active ? `灼燒 -${layer2Hazard.dps}/s` : '免疫灼燒 ✓'}</span>
-        </div>
-        <div class="card-grid">${layer2Monsters.map(renderMonsterCard).join('')}</div>
-      `
-      : `
-        <div class="card layer2-card">
-          <div class="card-head">
-            <div>
-              <div class="card-title">第 2 層：${escapeHtml(layer2.name)}</div>
-              <div class="card-sub">${escapeHtml(layer2.description)}</div>
-            </div>
-            <span class="badge">🔒 尚未解鎖</span>
-          </div>
-          <div class="muted small-text">
-            解鎖條件：擊敗第 1 層守門首領「苔甲巨蟹」。環境減益預覽：🔥 高溫（目前高溫抗性 <strong>${derivedStats.hazardResist.heat} / ${layer2.hazard.requirement}</strong>，未達標每秒最高 -${Math.round(layer2.hazard.damagePctPerSec * 100)}% 生命）
-          </div>
-        </div>
-      `;
+    const allLayers = Object.values(gameData.layers).sort((a, b) => a.order - b.order);
+    const defaultCombatLayer =
+      activeMon?.layerId || (layer2Unlocked ? 'layer_2' : 'layer_1');
+    const activeCombatLayer =
+      uiState.combatLayerTab && gameData.layers[uiState.combatLayerTab]
+        ? uiState.combatLayerTab
+        : defaultCombatLayer;
 
-    const layer3PreviewHtml = layer3
-      ? `
+    const combatLayerTabsHtml = `
+      <div class="sub-tab-bar" role="tablist" aria-label="探索層界分頁">
+        ${allLayers
+          .map((layer) => {
+            const isUnlocked = state.progression.unlockedLayers.includes(layer.id);
+            const hasMonsters = (layer.monsterIds?.length || 0) > 0 || Boolean(layer.bossId);
+            const isAct = activeCombatLayer === layer.id;
+            const prefix = !hasMonsters ? (isUnlocked ? '✨ ' : '🔒 ') : isUnlocked ? '' : '🔒 ';
+            const suffix = !hasMonsters ? '（V0.3）' : '';
+            return `<button class="sub-tab-btn ${isAct ? 'active' : ''} ${!isUnlocked ? 'sub-tab-locked' : ''}" data-action="switch-combat-layer" data-layer-id="${layer.id}">
+              ${prefix}第 ${layer.order} 層 ${escapeHtml(layer.name)}${suffix}
+            </button>`;
+          })
+          .join('')}
+      </div>
+    `;
+
+    const layer1CardsHtml = layer1Monsters.map(renderMonsterCard).join('');
+    let activeLayerContentHtml = '';
+    if (activeCombatLayer === 'layer_1') {
+      activeLayerContentHtml = `
+        <div class="card-grid">${layer1CardsHtml}</div>
+      `;
+    } else if (activeCombatLayer === 'layer_2') {
+      activeLayerContentHtml = layer2Unlocked
+        ? `
+          <div class="hazard-banner ${layer2Hazard.active ? 'hazard-active' : 'hazard-safe'}">
+            <div>
+              <strong>🔥 環境減益：硫磺高溫（需求高溫抗性 ${layer2.hazard.requirement}）</strong>
+              <div class="small-text">
+                ${
+                  layer2Hazard.active
+                    ? `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong>，戰鬥中每秒承受 <strong>-${layer2Hazard.dps} HP</strong> 環境灼燒！建議裝備「耐熱秘藥」(+15) 或鍛造第 2 層耐炎裝備。`
+                    : `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong> — ✅ 已達門檻，完全免疫環境灼燒！`
+                }
+              </div>
+            </div>
+            <span class="badge ${layer2Hazard.active ? 'badge-danger' : 'badge-ok'}">${layer2Hazard.active ? `灼燒 -${layer2Hazard.dps}/s` : '免疫灼燒 ✓'}</span>
+          </div>
+          <div class="card-grid">${layer2Monsters.map(renderMonsterCard).join('')}</div>
+        `
+        : `
+          <div class="card layer2-card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">第 2 層：${escapeHtml(layer2.name)}</div>
+                <div class="card-sub">${escapeHtml(layer2.description)}</div>
+              </div>
+              <span class="badge">🔒 尚未解鎖</span>
+            </div>
+            <div class="muted small-text">
+              解鎖條件：擊敗第 1 層守門首領「苔甲巨蟹」。環境減益預覽：🔥 高溫（目前高溫抗性 <strong>${derivedStats.hazardResist.heat} / ${layer2.hazard.requirement}</strong>，未達標每秒最高 -${Math.round(layer2.hazard.damagePctPerSec * 100)}% 生命）
+            </div>
+          </div>
+        `;
+    } else if (layer3) {
+      activeLayerContentHtml = `
         <div class="card layer2-card ${layer3Unlocked ? 'layer2-open' : ''}">
           <div class="card-head">
             <div>
@@ -1524,8 +1699,25 @@ export function mountApp(rootEl, store) {
             環境減益預覽：⚡ 雷蝕（目前雷蝕抗性 <strong>${derivedStats.hazardResist.shock} / ${layer3.hazard.requirement}</strong>，未達標每秒最高 -${Math.round(layer3.hazard.damagePctPerSec * 100)}% 生命）
           </div>
         </div>
-      `
-      : '';
+      `;
+    }
+
+    const loadouts = ensureLoadouts(state);
+    const combatLoadoutBarHtml = `
+      <div class="combat-loadout-bar">
+        <span class="small-text muted">⚡ 配裝快切：</span>
+        <div class="combat-loadout-btns">
+          ${loadouts
+            .map((l) => {
+              const hasAny = Object.values(l.itemIds || {}).some(Boolean) || Boolean(l.foodItemId) || Boolean(l.potionItemId);
+              const isAct = state.player.activeLoadoutId === l.id;
+              return `<button class="btn btn-xxs ${isAct ? 'btn-primary' : 'btn-outline'}" data-action="apply-loadout" data-loadout-id="${escapeHtml(l.id)}" ${hasAny ? '' : 'disabled'} title="${hasAny ? `一鍵切換「${escapeHtml(l.name)}」` : '尚未儲存配裝，請至倉庫與裝備頁儲存'}">${escapeHtml(l.name)}</button>`;
+            })
+            .join('')}
+          <button class="btn btn-xxs btn-outline" data-action="switch-tab" data-tab="inventory" title="前往裝備與配裝頁編輯">編輯</button>
+        </div>
+      </div>
+    `;
 
     const progressBadgeText = layer3Unlocked
       ? '🔓 第 3 層標記已解鎖'
@@ -1537,7 +1729,7 @@ export function mountApp(rootEl, store) {
       <section class="panel-header">
         <div>
           <h2>⚔️ 深淵探索 <span class="lv-badge">戰鬥 Lv.${combatSkill.level}</span></h2>
-          <p class="muted">討伐層界魔物與守門首領；第 2 層「${escapeHtml(layer2.name)}」需注意高溫抗性與戰鬥秘藥補給。</p>
+          <p class="muted">討伐層界魔物與守門首領；透過下方層界分頁快速切換區域，出戰前可用配裝快切一鍵換裝。</p>
         </div>
         <div class="skill-xp-box">
           <div class="xp-meta">
@@ -1558,6 +1750,7 @@ export function mountApp(rootEl, store) {
             <strong>🧭 探勘者（你）</strong>
             <span class="badge">攻速 ${formatSeconds(derivedStats.attackSpeedMs)}</span>
           </div>
+          ${combatLoadoutBarHtml}
           <div class="bar-label"><span>生命</span><span data-live="player-hp-text">${m.hpCur} / ${m.hpMax}</span></div>
           <div class="progress-track progress-md"><div class="progress-fill fill-hp" data-live="player-hp-fill" style="width:${m.hpPct.toFixed(1)}%"></div></div>
           <div class="bar-label"><span>攻擊讀條</span><span>命中 ${formatPct(derivedStats.accuracy)} ｜ 暴擊 ${formatPct(derivedStats.critChance)}</span></div>
@@ -1621,11 +1814,8 @@ export function mountApp(rootEl, store) {
         ${monsterArenaHtml}
       </div>
 
-      <h3 class="section-title">第 1 層：${escapeHtml(layer1.name)}</h3>
-      <div class="card-grid">${layer1CardsHtml}</div>
-
-      ${layer2SectionHtml}
-      ${layer3PreviewHtml}
+      ${combatLayerTabsHtml}
+      ${activeLayerContentHtml}
 
       <div class="card combat-log-card">
         <div class="card-title">戰鬥紀錄</div>
@@ -1639,147 +1829,290 @@ export function mountApp(rootEl, store) {
   function renderInventoryView(snap) {
     const { state, gameData, derivedStats, uiState } = snap;
     const usedSlots = getUsedInventorySlots(state);
-    const equippedSet = getEquippedUidSet(state);
+    const subTab = uiState.inventorySubTab || 'equipment';
+    const tierFilter = uiState.inventoryTierFilter || 'all';
+    const loadouts = ensureLoadouts(state);
 
-    const equipSlotsHtml = Object.entries(SLOT_LABELS)
-      .map(([slot, label]) => {
-        const uid = state.player.equipped[slot];
-        const inst = uid ? state.inventory.equipmentInstances[uid] : null;
-        const itemDef = inst ? gameData.items[inst.itemId] : null;
-        return `
-          <div class="equip-slot-card ${itemDef ? 'slot-filled' : ''}">
-            <div class="slot-label">${label}</div>
-            ${
-              itemDef
-                ? `
-                  <div class="slot-item-name">${escapeHtml(itemDef.name)}</div>
-                  <div class="small-text muted">${escapeHtml(formatEquipStats(itemDef.equipment))}</div>
-                  <button class="btn btn-xs btn-outline" data-action="unequip-slot" data-slot="${slot}">卸下</button>
-                `
-                : `<div class="muted small-text">（空位）</div>`
-            }
-          </div>
-        `;
-      })
-      .join('');
+    const subTabsHtml = `
+      <div class="sub-tab-bar" role="tablist" aria-label="倉庫與裝備分頁">
+        <button class="sub-tab-btn ${subTab === 'equipment' ? 'active' : ''}" data-action="switch-inv-subtab" data-subtab="equipment">
+          🛡️ 裝備與配裝
+        </button>
+        <button class="sub-tab-btn ${subTab === 'bag' ? 'active' : ''}" data-action="switch-inv-subtab" data-subtab="bag">
+          🎒 物品倉庫 <span class="sub-tab-count">${usedSlots}/${state.inventory.capacity}</span>
+        </button>
+      </div>
+    `;
 
-    const stackEntries = Object.entries(state.inventory.stackables)
-      .filter(([, qty]) => qty > 0)
-      .map(([itemId, qty]) => ({ type: 'stackable', itemId, qty, def: gameData.items[itemId] }))
-      .filter((entry) => entry.def);
+    let bodyHtml = '';
 
-    const equipEntries = Object.entries(state.inventory.equipmentInstances)
-      .filter(([uid]) => !equippedSet.has(uid))
-      .map(([uid, inst]) => ({ type: 'equipment', uid, itemId: inst.itemId, def: gameData.items[inst.itemId] }))
-      .filter((entry) => entry.def);
+    if (subTab === 'equipment') {
+      const equipSlotsHtml = Object.entries(SLOT_LABELS)
+        .map(([slot, label]) => {
+          const uid = state.player.equipped[slot];
+          const inst = uid ? state.inventory.equipmentInstances[uid] : null;
+          const itemDef = inst ? gameData.items[inst.itemId] : null;
+          const candidates = groupBagEquipment(state, gameData, slot);
+          const candCount = candidates.length;
 
-    const allItems = [...equipEntries, ...stackEntries].filter((entry) => {
-      if (uiState.inventoryFilter === 'all') return true;
-      return entry.def.category === uiState.inventoryFilter;
-    });
+          return `
+            <div class="equip-slot-card equip-slot-clickable ${itemDef ? 'slot-filled' : ''}" data-action="open-equip-picker" data-slot="${slot}" role="button" tabindex="0" title="點擊更換${label}裝備">
+              <div class="slot-head-row">
+                <span class="slot-label">${label}</span>
+                ${
+                  candCount > 0
+                    ? `<span class="badge badge-ok">🔄 可換 ${candCount}</span>`
+                    : `<span class="muted small-text">點擊檢視</span>`
+                }
+              </div>
+              ${
+                itemDef
+                  ? `
+                    <div class="slot-item-name">${escapeHtml(itemDef.name)}</div>
+                    <div class="small-text muted">${escapeHtml(formatEquipStats(itemDef.equipment))}</div>
+                    <div class="slot-card-foot">
+                      <span class="small-text slot-tap-hint">點此換裝</span>
+                      <button class="btn btn-xxs btn-outline" data-action="unequip-slot" data-slot="${slot}">卸下</button>
+                    </div>
+                  `
+                  : `
+                    <div class="muted small-text">（空位）</div>
+                    <div class="slot-card-foot">
+                      <span class="small-text slot-tap-hint">${candCount > 0 ? '點此挑選裝備 →' : '倉庫尚無此部位裝備'}</span>
+                    </div>
+                  `
+              }
+            </div>
+          `;
+        })
+        .join('');
 
-    const bagHtml =
-      allItems.length === 0
-        ? '<div class="muted">此分類目前沒有物品。</div>'
-        : allItems
-            .map((entry) => {
-              if (entry.type === 'equipment') {
-                const slot = entry.def.equipment.slot;
-                const wornUid = state.player.equipped[slot];
-                const wornInst = wornUid ? state.inventory.equipmentInstances[wornUid] : null;
-                const wornDef = wornInst ? gameData.items[wornInst.itemId] : null;
-                const diffs = computeEquipDiff(entry.def.equipment, wornDef?.equipment || null);
-                const diffHtml = !wornDef
-                  ? `<div class="equip-diff-row"><span class="diff-chip diff-up">✨ 空槽直接提升</span></div>`
-                  : diffs.length > 0
-                    ? `<div class="equip-diff-row"><span class="small-text muted">對比身上：</span>${diffs
-                        .map((d) => `<span class="diff-chip diff-${d.tone}">${escapeHtml(d.text)}</span>`)
-                        .join('')}</div>`
-                    : `<div class="equip-diff-row"><span class="small-text muted">與目前穿戴同屬性</span></div>`;
+      const loadoutsHtml = loadouts
+        .map((l) => {
+          const isAct = state.player.activeLoadoutId === l.id;
+          const savedNames = Object.entries(SLOT_LABELS)
+            .map(([slot, label]) => {
+              const uid = l.equipped?.[slot];
+              const inst = uid ? state.inventory.equipmentInstances[uid] : null;
+              const itemId = inst?.itemId || l.itemIds?.[slot];
+              if (!itemId) return null;
+              const def = gameData.items[itemId];
+              return def ? `${label}：${def.name}` : null;
+            })
+            .filter(Boolean);
+          const foodName = l.foodItemId ? gameData.items[l.foodItemId]?.name : null;
+          const potName = l.potionItemId ? gameData.items[l.potionItemId]?.name : null;
+          const hasAny = savedNames.length > 0 || Boolean(foodName) || Boolean(potName);
 
+          return `
+            <div class="card loadout-card ${isAct ? 'card-active' : ''}">
+              <div class="card-head">
+                <div class="card-title">⚡ ${escapeHtml(l.name)}</div>
+                <div class="badge-group">
+                  ${isAct ? '<span class="badge badge-ok">使用中</span>' : ''}
+                  <button class="btn btn-xxs btn-outline" data-action="rename-loadout" data-loadout-id="${escapeHtml(l.id)}" data-current-name="${escapeHtml(l.name)}" title="重新命名">✏️</button>
+                </div>
+              </div>
+              <div class="loadout-summary small-text muted">
+                ${
+                  savedNames.length > 0
+                    ? savedNames.map((s) => `<span class="tag">${escapeHtml(s)}</span>`).join('')
+                    : '<span>尚未儲存裝備，穿好裝備後點「存目前」即可記錄。</span>'
+                }
+              </div>
+              ${
+                foodName || potName
+                  ? `<div class="small-text muted">補給：${[foodName ? `🍲 ${escapeHtml(foodName)}` : '', potName ? `🧪 ${escapeHtml(potName)}` : ''].filter(Boolean).join(' ｜ ')}</div>`
+                  : ''
+              }
+              <label class="control-check">
+                <input type="checkbox" ${l.includeConsumables !== false ? 'checked' : ''} data-bind="loadout-consumables-check" data-loadout-id="${escapeHtml(l.id)}" />
+                <span>切換時連帶套用口糧／秘藥</span>
+              </label>
+              <div class="loadout-actions">
+                <button class="btn btn-xs btn-primary" data-action="apply-loadout" data-loadout-id="${escapeHtml(l.id)}" ${hasAny ? '' : 'disabled'}>⚡ 套用</button>
+                <button class="btn btn-xs btn-outline" data-action="save-loadout" data-loadout-id="${escapeHtml(l.id)}">💾 存目前</button>
+                <button class="btn btn-xs btn-outline" data-action="clear-loadout" data-loadout-id="${escapeHtml(l.id)}" ${hasAny ? '' : 'disabled'}>清空</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml = `
+        <h3 class="section-title">穿戴裝備槽（點擊裝備欄直接換裝，不佔倉庫格）</h3>
+        <div class="equip-grid">${equipSlotsHtml}</div>
+
+        <h3 class="section-title">⚡ 自訂裝備配套（支援共用裝備，戰鬥頁也可一鍵快切）</h3>
+        <div class="loadout-grid">${loadoutsHtml}</div>
+
+        ${renderDetailedStatsPanel(state, derivedStats, gameData)}
+      `;
+    } else {
+      const expandCost = getBagExpandCost(state.inventory.capacity);
+      const canExpand = expandCost !== null && (state.progression.gold || 0) >= expandCost;
+      const usedPct = Math.min(100, (usedSlots / Math.max(1, state.inventory.capacity)) * 100);
+
+      const stackEntries = Object.entries(state.inventory.stackables)
+        .filter(([, qty]) => qty > 0)
+        .map(([itemId, qty]) => ({ type: 'stackable', itemId, qty, def: gameData.items[itemId] }))
+        .filter((entry) => entry.def);
+
+      const equipEntries = groupBagEquipment(state, gameData);
+
+      const allItems = [...equipEntries, ...stackEntries].filter((entry) => {
+        if (uiState.inventoryFilter !== 'all' && entry.def.category !== uiState.inventoryFilter) return false;
+        if (tierFilter !== 'all' && String(entry.def.tier || 1) !== tierFilter) return false;
+        return true;
+      });
+
+      const bagHtml =
+        allItems.length === 0
+          ? '<div class="muted">此篩選條件目前沒有物品。</div>'
+          : allItems
+              .map((entry) => {
+                if (entry.type === 'equipment_group' || entry.type === 'equipment_unique') {
+                  const slot = entry.def.equipment.slot;
+                  const firstUid = entry.type === 'equipment_group' ? entry.uids[0] : entry.uid;
+                  const wornUid = state.player.equipped[slot];
+                  const wornInst = wornUid ? state.inventory.equipmentInstances[wornUid] : null;
+                  const wornDef = wornInst ? gameData.items[wornInst.itemId] : null;
+                  const diffs = computeEquipDiff(entry.def.equipment, wornDef?.equipment || null);
+                  const diffHtml = !wornDef
+                    ? `<div class="equip-diff-row"><span class="diff-chip diff-up">✨ 空槽直接提升</span></div>`
+                    : diffs.length > 0
+                      ? `<div class="equip-diff-row"><span class="small-text muted">對比身上：</span>${diffs
+                          .map((d) => `<span class="diff-chip diff-${d.tone}">${escapeHtml(d.text)}</span>`)
+                          .join('')}</div>`
+                      : `<div class="equip-diff-row"><span class="small-text muted">與目前穿戴同屬性</span></div>`;
+
+                  const sellButtons =
+                    entry.type === 'equipment_group'
+                      ? `
+                        <button class="btn btn-xs btn-outline" data-action="sell-equip-batch" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>
+                        ${entry.qty > 1 ? `<button class="btn btn-xs btn-outline" data-action="sell-equip-batch" data-item-id="${escapeHtml(entry.itemId)}" data-qty="${entry.qty}">全賣 (${entry.qty})</button>` : ''}
+                      `
+                      : `<button class="btn btn-xs btn-outline" data-action="sell-equip" data-uid="${escapeHtml(entry.uid)}">售出</button>`;
+
+                  return `
+                    <div class="bag-item-card">
+                      <div class="bag-item-head">
+                        <strong>${escapeHtml(entry.def.name)}</strong>
+                        <div class="badge-group">
+                          ${entry.qty > 1 ? `<span class="badge badge-ok">×${entry.qty}</span>` : ''}
+                          <span class="badge">${SLOT_LABELS[slot]}</span>
+                        </div>
+                      </div>
+                      <div class="small-text muted">${escapeHtml(formatEquipStats(entry.def.equipment))}</div>
+                      ${diffHtml}
+                      <div class="small-text muted">第 ${entry.def.tier || 1} 層 ｜ 單價 ${entry.def.sellPrice} 金幣</div>
+                      <div class="bag-actions">
+                        <button class="btn btn-xs btn-primary" data-action="equip-item" data-uid="${escapeHtml(firstUid)}">穿戴</button>
+                        ${sellButtons}
+                      </div>
+                    </div>
+                  `;
+                }
+
+                const isFood = entry.def.category === 'consumable' && entry.def.subCategory === 'food';
+                const isPotion = entry.def.category === 'consumable' && entry.def.subCategory === 'potion';
+                const isSelectedFood = state.player.foodSlot.itemId === entry.itemId;
+                const isSelectedPotion = state.player.potionSlot?.itemId === entry.itemId;
                 return `
                   <div class="bag-item-card">
                     <div class="bag-item-head">
                       <strong>${escapeHtml(entry.def.name)}</strong>
-                      <span class="badge">${SLOT_LABELS[slot]}</span>
+                      <span class="badge">×${entry.qty}</span>
                     </div>
-                    <div class="small-text muted">${escapeHtml(formatEquipStats(entry.def.equipment))}</div>
-                    ${diffHtml}
-                    <div class="small-text muted">售價：${entry.def.sellPrice} 金幣</div>
+                    <div class="small-text muted">
+                      ${
+                        isFood
+                          ? `回復 +${entry.def.consumable.healAmount} HP ｜ `
+                          : isPotion
+                            ? `${escapeHtml(formatPotionEffects(entry.def.consumable.potion))} ｜ `
+                            : ''
+                      }第 ${entry.def.tier || 1} 層 ｜ 單價 ${entry.def.sellPrice} 金幣
+                    </div>
                     <div class="bag-actions">
-                      <button class="btn btn-xs btn-primary" data-action="equip-item" data-uid="${escapeHtml(entry.uid)}">穿戴</button>
-                      <button class="btn btn-xs btn-outline" data-action="sell-equip" data-uid="${escapeHtml(entry.uid)}">售出</button>
+                      ${
+                        isFood
+                          ? `<button class="btn btn-xs ${isSelectedFood ? 'btn-disabled' : 'btn-primary'}" data-action="set-food" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedFood ? 'disabled' : ''}>${isSelectedFood ? '已設為口糧' : '設為口糧'}</button>`
+                          : ''
+                      }
+                      ${
+                        isPotion
+                          ? `<button class="btn btn-xs ${isSelectedPotion ? 'btn-disabled' : 'btn-primary'}" data-action="set-potion" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedPotion ? 'disabled' : ''}>${isSelectedPotion ? `已裝備秘藥（剩 ${state.player.potionSlot?.remainingCharges || 0} 次）` : '裝備秘藥'}</button>`
+                          : ''
+                      }
+                      <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>
+                      <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="${entry.qty}">全賣</button>
                     </div>
                   </div>
                 `;
-              }
+              })
+              .join('');
 
-              const isFood = entry.def.category === 'consumable' && entry.def.subCategory === 'food';
-              const isPotion = entry.def.category === 'consumable' && entry.def.subCategory === 'potion';
-              const isSelectedFood = state.player.foodSlot.itemId === entry.itemId;
-              const isSelectedPotion = state.player.potionSlot?.itemId === entry.itemId;
-              return `
-                <div class="bag-item-card">
-                  <div class="bag-item-head">
-                    <strong>${escapeHtml(entry.def.name)}</strong>
-                    <span class="badge">×${entry.qty}</span>
-                  </div>
-                  <div class="small-text muted">
-                    ${
-                      isFood
-                        ? `回復 +${entry.def.consumable.healAmount} HP ｜ `
-                        : isPotion
-                          ? `${escapeHtml(formatPotionEffects(entry.def.consumable.potion))} ｜ `
-                          : ''
-                    }單價 ${entry.def.sellPrice} 金幣
-                  </div>
-                  <div class="bag-actions">
-                    ${
-                      isFood
-                        ? `<button class="btn btn-xs ${isSelectedFood ? 'btn-disabled' : 'btn-primary'}" data-action="set-food" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedFood ? 'disabled' : ''}>${isSelectedFood ? '已設為口糧' : '設為口糧'}</button>`
-                        : ''
-                    }
-                    ${
-                      isPotion
-                        ? `<button class="btn btn-xs ${isSelectedPotion ? 'btn-disabled' : 'btn-primary'}" data-action="set-potion" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedPotion ? 'disabled' : ''}>${isSelectedPotion ? `已裝備秘藥（剩 ${state.player.potionSlot?.remainingCharges || 0} 次）` : '裝備秘藥'}</button>`
-                        : ''
-                    }
-                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>
-                    <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="${entry.qty}">全賣</button>
-                  </div>
-                </div>
-              `;
-            })
-            .join('');
+      bodyHtml = `
+        <div class="card bag-manage-bar">
+          <div class="bag-manage-info">
+            <div class="mastery-pool-head">
+              <strong>🎒 倉庫容量：${usedSlots} / ${state.inventory.capacity} 格</strong>
+              <span class="small-text muted">上限 ${BAG_MAX_CAPACITY} 格｜同款無詞綴裝備自動合併只佔 1 格</span>
+            </div>
+            <div class="progress-track progress-sm">
+              <div class="progress-fill ${usedPct >= 90 ? 'fill-hp' : 'fill-skill'}" style="width:${usedPct.toFixed(1)}%"></div>
+            </div>
+          </div>
+          <div class="bag-manage-actions">
+            ${
+              expandCost !== null
+                ? `<button class="btn btn-sm ${canExpand ? 'btn-primary' : 'btn-outline'}" data-action="expand-bag" ${canExpand ? '' : 'disabled'}>➕ 擴充 +${BAG_EXPAND_STEP} 格（🪙 ${expandCost.toLocaleString()}）</button>`
+                : `<span class="badge badge-ok">已達最大容量</span>`
+            }
+            <button class="btn btn-sm btn-outline" data-action="sell-dup-equip" title="自動售出未綁定套組的多餘重複裝備（未穿戴者至少留 1 件）">🧹 一鍵清重複裝</button>
+          </div>
+        </div>
+
+        <div class="inv-filter-bar">
+          <div class="filter-pills">
+            ${Object.entries(CATEGORY_LABELS)
+              .map(
+                ([key, label]) =>
+                  `<button class="btn btn-xs ${uiState.inventoryFilter === key ? 'btn-primary' : 'btn-outline'}" data-action="filter-inv" data-filter="${key}">${label}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="filter-pills">
+            ${[
+              ['all', '全層界'],
+              ['1', '第 1 層'],
+              ['2', '第 2 層'],
+            ]
+              .map(
+                ([key, label]) =>
+                  `<button class="btn btn-xs ${tierFilter === key ? 'btn-primary' : 'btn-outline'}" data-action="filter-inv-tier" data-tier="${key}">${label}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="bag-grid">${bagHtml}</div>
+      `;
+    }
 
     return `
       <section class="panel-header">
         <div>
           <h2>🎒 倉庫與裝備</h2>
-          <p class="muted">穿戴中的裝備不佔倉庫格位；未穿戴裝備會自動與身上同槽對比增減屬性。</p>
+          <p class="muted">點擊裝備欄即可直接換裝；可建立 3 套自訂配裝並用金幣擴充倉庫上限。</p>
         </div>
         <div class="derived-summary">
           <span>倉庫空間 <strong>${usedSlots} / ${state.inventory.capacity}</strong></span>
         </div>
       </section>
 
-      ${renderDetailedStatsPanel(state, derivedStats, gameData)}
-
-      <h3 class="section-title">穿戴裝備槽（不佔倉庫格）</h3>
-      <div class="equip-grid">${equipSlotsHtml}</div>
-
-      <div class="inv-filter-bar">
-        <h3 class="section-title">倉庫物品</h3>
-        <div class="filter-pills">
-          ${Object.entries(CATEGORY_LABELS)
-            .map(
-              ([key, label]) =>
-                `<button class="btn btn-xs ${uiState.inventoryFilter === key ? 'btn-primary' : 'btn-outline'}" data-action="filter-inv" data-filter="${key}">${label}</button>`
-            )
-            .join('')}
-        </div>
-      </div>
-      <div class="bag-grid">${bagHtml}</div>
+      ${subTabsHtml}
+      ${bodyHtml}
     `;
   }
 
@@ -1791,6 +2124,7 @@ export function mountApp(rootEl, store) {
       const sk = state.skills[tab];
       return JSON.stringify([
         tab,
+        uiState.skillLayerTabs?.[tab] || '',
         sk.level,
         sk.xp,
         sk.masteryPoolXp,
@@ -1799,6 +2133,7 @@ export function mountApp(rootEl, store) {
         state.activeAction.recipeId,
         state.actionQueue,
         state.player.potionSlot,
+        derivedStats.skillSpeedBonus,
         state.progression.unlockedLayers,
         state.inventory.stackables,
         Object.keys(state.inventory.equipmentInstances).length,
@@ -1813,6 +2148,7 @@ export function mountApp(rootEl, store) {
         state.activeAction.type,
         state.activeAction.recipeId,
         state.player.potionSlot,
+        derivedStats.skillSpeedBonus,
         state.progression.unlockedLayers,
         LIFE_SKILLS.map((id) => state.skills[id].level),
         state.inventory.stackables,
@@ -1825,6 +2161,7 @@ export function mountApp(rootEl, store) {
       const needsRestBtn = state.activeAction.type !== 'combat' && state.player.hp < derivedStats.maxHp;
       return JSON.stringify([
         tab,
+        uiState.combatLayerTab || '',
         state.skills.combat.level,
         state.skills.combat.xp,
         state.activeAction.type,
@@ -1838,9 +2175,12 @@ export function mountApp(rootEl, store) {
         derivedStats.accuracy,
         derivedStats.evasion,
         derivedStats.critChance,
+        derivedStats.skillSpeedBonus,
         derivedStats.hazardResist,
         state.player.foodSlot,
         state.player.potionSlot,
+        state.player.activeLoadoutId,
+        state.player.loadouts,
         state.settings.autoRetreatOnLowFood,
         state.progression.defeatedBosses,
         state.progression.unlockedLayers,
@@ -1851,10 +2191,16 @@ export function mountApp(rootEl, store) {
 
     return JSON.stringify([
       tab,
+      uiState.inventorySubTab,
       uiState.inventoryFilter,
+      uiState.inventoryTierFilter,
+      state.progression.gold,
+      state.inventory.capacity,
       state.player.equipped,
       state.player.foodSlot,
       state.player.potionSlot,
+      state.player.activeLoadoutId,
+      state.player.loadouts,
       state.inventory.stackables,
       Object.keys(state.inventory.equipmentInstances),
       derivedStats.attack,
@@ -1863,6 +2209,7 @@ export function mountApp(rootEl, store) {
       derivedStats.accuracy,
       derivedStats.evasion,
       derivedStats.critChance,
+      derivedStats.skillSpeedBonus,
       derivedStats.hazardResist,
     ]);
   }
@@ -1894,8 +2241,17 @@ export function mountApp(rootEl, store) {
   }
 
   function renderModals(snap) {
-    const { uiState, offlineSummary, gameData } = snap;
-    const sig = `${uiState.showOfflineModal}_${uiState.showSaveModal}_${offlineSummary?.effectiveMs || 0}_${offlineSummary?.queueSteps?.length || 0}`;
+    const { state, uiState, offlineSummary, gameData } = snap;
+    const pickerSlot = uiState.equipPickerSlot;
+    const sig = [
+      uiState.showOfflineModal,
+      uiState.showSaveModal,
+      pickerSlot || '',
+      pickerSlot ? state.player.equipped[pickerSlot] || '' : '',
+      pickerSlot ? Object.keys(state.inventory.equipmentInstances).length : 0,
+      offlineSummary?.effectiveMs || 0,
+      offlineSummary?.queueSteps?.length || 0,
+    ].join('|');
     if (sig === lastModalSig) return;
     lastModalSig = sig;
 
@@ -2015,6 +2371,81 @@ export function mountApp(rootEl, store) {
               <button class="btn btn-outline" data-action="close-save-modal">取消</button>
               <button class="btn btn-primary" data-action="import-b64">匯入存檔</button>
             </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (pickerSlot && SLOT_LABELS[pickerSlot]) {
+      const slotLabel = SLOT_LABELS[pickerSlot];
+      const wornUid = state.player.equipped[pickerSlot];
+      const wornInst = wornUid ? state.inventory.equipmentInstances[wornUid] : null;
+      const wornDef = wornInst ? gameData.items[wornInst.itemId] : null;
+      const candidates = groupBagEquipment(state, gameData, pickerSlot);
+
+      const currentHtml = wornDef
+        ? `
+          <div class="picker-current-box">
+            <div class="bag-item-head">
+              <strong>目前穿戴：${escapeHtml(wornDef.name)}</strong>
+              <button class="btn btn-xs btn-outline" data-action="unequip-slot" data-slot="${pickerSlot}">卸下裝備</button>
+            </div>
+            <div class="small-text muted">${escapeHtml(formatEquipStats(wornDef.equipment))}</div>
+          </div>
+        `
+        : `<div class="picker-current-box muted small-text">目前【${slotLabel}】為空槽，點選下方裝備即可直接穿戴。</div>`;
+
+      const listHtml =
+        candidates.length === 0
+          ? `<div class="muted small-text">倉庫中目前沒有其他「${slotLabel}」裝備，可前往精煉鍛造製作或深淵探索取得。</div>`
+          : candidates
+              .map((entry) => {
+                const firstUid = entry.type === 'equipment_group' ? entry.uids[0] : entry.uid;
+                const diffs = computeEquipDiff(entry.def.equipment, wornDef?.equipment || null);
+                const diffHtml = !wornDef
+                  ? `<div class="equip-diff-row"><span class="diff-chip diff-up">✨ 空槽直接提升</span></div>`
+                  : diffs.length > 0
+                    ? `<div class="equip-diff-row">${diffs
+                        .map((d) => `<span class="diff-chip diff-${d.tone}">${escapeHtml(d.text)}</span>`)
+                        .join('')}</div>`
+                    : `<div class="equip-diff-row"><span class="small-text muted">與目前穿戴同屬性</span></div>`;
+
+                return `
+                  <div class="picker-item-row">
+                    <div class="picker-item-main">
+                      <div class="bag-item-head">
+                        <strong>${escapeHtml(entry.def.name)}</strong>
+                        <div class="badge-group">
+                          <span class="badge">第 ${entry.def.tier || 1} 層</span>
+                          ${entry.qty > 1 ? `<span class="badge badge-ok">×${entry.qty}</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="small-text muted">${escapeHtml(formatEquipStats(entry.def.equipment))}</div>
+                      ${diffHtml}
+                    </div>
+                    <div class="picker-item-btns">
+                      <button class="btn btn-xs btn-primary" data-action="equip-from-picker" data-uid="${escapeHtml(firstUid)}">${wornDef ? '替換穿戴' : '穿戴'}</button>
+                      ${
+                        entry.type === 'equipment_group'
+                          ? `<button class="btn btn-xs btn-outline" data-action="sell-equip-batch" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>`
+                          : `<button class="btn btn-xs btn-outline" data-action="sell-equip" data-uid="${escapeHtml(entry.uid)}">售出</button>`
+                      }
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      modalRootEl.innerHTML = `
+        <div class="modal-backdrop" data-action="close-equip-picker" data-backdrop-only="1">
+          <div class="modal-card picker-modal-card">
+            <div class="card-head">
+              <h3>🛡️ 更換【${slotLabel}】裝備</h3>
+              <button class="btn btn-xs btn-outline" data-action="close-equip-picker">✕</button>
+            </div>
+            ${currentHtml}
+            <div class="picker-list">${listHtml}</div>
           </div>
         </div>
       `;

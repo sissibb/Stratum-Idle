@@ -1,24 +1,35 @@
 import {
   MAX_LEVEL,
   MASTERY_POOL_RATIO,
+  BAG_EXPAND_STEP,
+  BAG_MAX_CAPACITY,
   xpForNextLevel,
   masteryXpForNextLevel,
   getMasterySpeedBonus,
   getMasteryPoolBonuses,
   getActivePotionDef,
   getPotionSkillSpeedBonus,
+  getGearSkillSpeedBonus,
+  getBagExpandCost,
   calcActionTimeMs,
   derivePlayerStats,
 } from './formulas.js';
 
 export {
+  BAG_EXPAND_STEP,
+  BAG_MAX_CAPACITY,
   derivePlayerStats,
   calcActionTimeMs,
   xpForNextLevel,
   masteryXpForNextLevel,
   getMasteryPoolBonuses,
   getActivePotionDef,
+  getGearSkillSpeedBonus,
+  getBagExpandCost,
 };
+
+const EQUIP_SLOTS = ['weapon', 'head', 'body', 'hands', 'feet', 'accessory'];
+export const DEFAULT_LOADOUT_COUNT = 3;
 
 /**
  * 取得目前已穿戴裝備的 UID 集合
@@ -31,19 +42,44 @@ export function getEquippedUidSet(state) {
   return set;
 }
 
+function isPlainEquipInst(inst) {
+  return !inst?.affixes || inst.affixes.length === 0;
+}
+
 /**
- * 計算倉庫已佔用格數（規格 4.2）：
- * - stackables 中數量 > 0 的獨立 itemId 各佔 1 格
- * - equipmentInstances 中未穿戴的實例各佔 1 格（穿在身上的不佔格）
+ * 檢查倉庫內（未穿戴）是否已有同款無詞綴裝備
  */
-export function getUsedInventorySlots(state) {
+function hasPlainBagEquip(state, itemId, excludeUid = null) {
+  const equippedSet = getEquippedUidSet(state);
+  for (const [uid, inst] of Object.entries(state.inventory?.equipmentInstances || {})) {
+    if (uid === excludeUid || equippedSet.has(uid)) continue;
+    if (inst && inst.itemId === itemId && isPlainEquipInst(inst)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 計算倉庫已佔用格數（規格 4.2 + V0.2.1 同款無詞綴裝備共用 1 格）：
+ * - stackables 中數量 > 0 的獨立 itemId 各佔 1 格
+ * - equipmentInstances 中未穿戴的「無詞綴同款裝備」合併共用 1 格，有詞綴者各自佔 1 格（穿在身上不佔格）
+ */
+export function getUsedInventorySlots(state, overrideEquippedSet = null) {
   let used = 0;
   for (const qty of Object.values(state.inventory.stackables)) {
     if (qty > 0) used += 1;
   }
-  const equippedSet = getEquippedUidSet(state);
-  for (const uid of Object.keys(state.inventory.equipmentInstances)) {
-    if (!equippedSet.has(uid)) {
+  const equippedSet = overrideEquippedSet || getEquippedUidSet(state);
+  const plainEquipIds = new Set();
+  for (const [uid, inst] of Object.entries(state.inventory.equipmentInstances)) {
+    if (!inst || equippedSet.has(uid)) continue;
+    if (isPlainEquipInst(inst)) {
+      if (!plainEquipIds.has(inst.itemId)) {
+        plainEquipIds.add(inst.itemId);
+        used += 1;
+      }
+    } else {
       used += 1;
     }
   }
@@ -88,10 +124,11 @@ export function removeStackable(state, itemId, qty) {
 }
 
 /**
- * 新增一件裝備實例至倉庫（需有剩餘格位）
+ * 新增一件裝備實例至倉庫（同款無詞綴裝備已在倉庫中時不額外佔格）
  */
 export function addEquipmentInstance(state, itemId) {
-  if (getFreeInventorySlots(state) < 1) return null;
+  const needsSlot = !hasPlainBagEquip(state, itemId);
+  if (needsSlot && getFreeInventorySlots(state) < 1) return null;
   const uid = `eq_${state.inventory.nextEquipUid++}`;
   state.inventory.equipmentInstances[uid] = {
     uid,
@@ -136,12 +173,14 @@ export function equipItem(state, uid, gameData) {
 }
 
 /**
- * 卸下裝備至倉庫（檢查是否有空餘格位）
+ * 卸下裝備至倉庫（若倉庫已有同款無詞綴裝備不額外佔格，否則檢查空餘格位）
  */
 export function unequipSlot(state, slot, gameData) {
   const uid = state.player.equipped[slot];
   if (!uid) return { ok: false, reason: 'slot_empty' };
-  if (getFreeInventorySlots(state) < 1) {
+  const inst = state.inventory.equipmentInstances[uid];
+  const needsSlot = !inst || !isPlainEquipInst(inst) || !hasPlainBagEquip(state, inst.itemId, uid);
+  if (needsSlot && getFreeInventorySlots(state) < 1) {
     return { ok: false, reason: 'inventory_full' };
   }
   state.player.equipped[slot] = null;
@@ -184,6 +223,256 @@ export function sellItem(state, { itemId = null, uid = null, qty = 1 }, gameData
 }
 
 /**
+ * 消耗金幣擴充倉庫上限（每次 +10 格，最高 200 格）
+ */
+export function expandInventoryCapacity(state) {
+  const cost = getBagExpandCost(state.inventory.capacity);
+  if (cost === null) {
+    return { ok: false, reason: 'max_capacity', cost: 0, newCapacity: state.inventory.capacity };
+  }
+  if ((state.progression.gold || 0) < cost) {
+    return { ok: false, reason: 'insufficient_gold', cost, newCapacity: state.inventory.capacity };
+  }
+  state.progression.gold -= cost;
+  state.inventory.capacity = Math.min(BAG_MAX_CAPACITY, state.inventory.capacity + BAG_EXPAND_STEP);
+  return { ok: true, cost, newCapacity: state.inventory.capacity };
+}
+
+/**
+ * 取得所有配裝套組中記錄的裝備 UID 集合（避免清理重複裝備時誤刪套組裝備）
+ */
+export function getLoadoutProtectedUids(state) {
+  const set = new Set();
+  for (const loadout of state.player?.loadouts || []) {
+    for (const uid of Object.values(loadout?.equipped || {})) {
+      if (uid) set.add(uid);
+    }
+  }
+  return set;
+}
+
+/**
+ * 批次賣出倉庫中同款無詞綴裝備（優先賣出未被套組綁定的複本）
+ */
+export function sellPlainEquipmentBatch(state, itemId, qty, gameData) {
+  const equippedSet = getEquippedUidSet(state);
+  const protectedSet = getLoadoutProtectedUids(state);
+  const candidates = Object.entries(state.inventory.equipmentInstances)
+    .filter(([uid, inst]) => inst && !equippedSet.has(uid) && inst.itemId === itemId && isPlainEquipInst(inst))
+    .map(([uid]) => uid);
+
+  // 未被套組綁定的排前面先賣
+  candidates.sort((a, b) => Number(protectedSet.has(a)) - Number(protectedSet.has(b)));
+  const sellCount = Math.min(candidates.length, Math.max(0, Math.floor(qty)));
+  if (sellCount <= 0) return { ok: false, reason: 'none', soldCount: 0, goldGained: 0 };
+
+  const price = gameData.items[itemId]?.sellPrice || 0;
+  for (let i = 0; i < sellCount; i += 1) {
+    delete state.inventory.equipmentInstances[candidates[i]];
+  }
+  const goldGained = price * sellCount;
+  state.progression.gold += goldGained;
+  return { ok: true, soldCount: sellCount, goldGained };
+}
+
+/**
+ * 一鍵售出多餘的重複無詞綴裝備（已穿戴該款則售出未綁定套組的全部備份；未穿戴則至少保留 1 件）
+ */
+export function sellDuplicateEquipment(state, gameData) {
+  const equippedSet = getEquippedUidSet(state);
+  const protectedSet = getLoadoutProtectedUids(state);
+  const wornItemIds = new Set();
+  for (const uid of equippedSet) {
+    const inst = state.inventory.equipmentInstances[uid];
+    if (inst?.itemId) wornItemIds.add(inst.itemId);
+  }
+
+  const byItemId = new Map();
+  for (const [uid, inst] of Object.entries(state.inventory.equipmentInstances)) {
+    if (!inst || equippedSet.has(uid) || !isPlainEquipInst(inst)) continue;
+    if (!byItemId.has(inst.itemId)) byItemId.set(inst.itemId, []);
+    byItemId.get(inst.itemId).push(uid);
+  }
+
+  let soldCount = 0;
+  let goldGained = 0;
+  for (const [itemId, uids] of byItemId) {
+    const keepTotal = wornItemIds.has(itemId) ? 0 : 1;
+    if (uids.length <= keepTotal) continue;
+    // 未被套組綁定的優先賣出，套組綁定者保留
+    const sellable = uids.filter((u) => !protectedSet.has(u));
+    const protectedCount = uids.length - sellable.length;
+    const needToKeepFromSellable = Math.max(0, keepTotal - protectedCount);
+    const toSellCount = Math.max(0, sellable.length - needToKeepFromSellable);
+    if (toSellCount <= 0) continue;
+
+    const price = gameData.items[itemId]?.sellPrice || 0;
+    for (let i = 0; i < toSellCount; i += 1) {
+      delete state.inventory.equipmentInstances[sellable[i]];
+      soldCount += 1;
+      goldGained += price;
+    }
+  }
+
+  if (soldCount === 0) return { ok: false, reason: 'none', soldCount: 0, goldGained: 0 };
+  state.progression.gold += goldGained;
+  return { ok: true, soldCount, goldGained };
+}
+
+/**
+ * 確保玩家擁有預設的 3 套自訂配裝套組
+ */
+export function ensureLoadouts(state) {
+  if (!state.player) return [];
+  if (!Array.isArray(state.player.loadouts) || state.player.loadouts.length === 0) {
+    state.player.loadouts = Array.from({ length: DEFAULT_LOADOUT_COUNT }, (_, idx) => ({
+      id: `set_${idx + 1}`,
+      name: `套組 ${idx + 1}`,
+      equipped: { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null },
+      itemIds: { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null },
+      includeConsumables: true,
+      foodItemId: null,
+      potionItemId: null,
+    }));
+  }
+  return state.player.loadouts;
+}
+
+/**
+ * 將目前穿戴的 6 部位裝備（與口糧／秘藥）儲存至指定配裝套組
+ */
+export function saveCurrentToLoadout(state, loadoutId, gameData) {
+  const loadouts = ensureLoadouts(state);
+  const target = loadouts.find((l) => l.id === loadoutId);
+  if (!target) return { ok: false, reason: 'not_found' };
+
+  const nextEquipped = {};
+  const nextItemIds = {};
+  for (const slot of EQUIP_SLOTS) {
+    const uid = state.player.equipped?.[slot] || null;
+    const inst = uid ? state.inventory.equipmentInstances[uid] : null;
+    nextEquipped[slot] = inst ? uid : null;
+    nextItemIds[slot] = inst && gameData?.items?.[inst.itemId] ? inst.itemId : null;
+  }
+
+  target.equipped = nextEquipped;
+  target.itemIds = nextItemIds;
+  target.foodItemId = state.player.foodSlot?.itemId || null;
+  target.potionItemId = state.player.potionSlot?.itemId || null;
+  state.player.activeLoadoutId = loadoutId;
+  return { ok: true, loadout: target };
+}
+
+/**
+ * 切換至指定配裝套組（支援共用裝備與同款自動替補；不額外爆倉）
+ */
+export function applyLoadout(state, loadoutId, gameData) {
+  const loadouts = ensureLoadouts(state);
+  const target = loadouts.find((l) => l.id === loadoutId);
+  if (!target) return { ok: false, reason: 'not_found' };
+
+  const instances = state.inventory.equipmentInstances || {};
+  const nextEquipped = {};
+  const usedUids = new Set();
+  let equippedCount = 0;
+  let missingCount = 0;
+
+  for (const slot of EQUIP_SLOTS) {
+    const savedUid = target.equipped?.[slot] || null;
+    const savedItemId = target.itemIds?.[slot] || null;
+    let resolvedUid = null;
+
+    if (savedUid && instances[savedUid] && !usedUids.has(savedUid)) {
+      const def = gameData.items[instances[savedUid].itemId];
+      if (def?.equipment?.slot === slot) {
+        resolvedUid = savedUid;
+      }
+    }
+
+    if (!resolvedUid && savedItemId) {
+      for (const [uid, inst] of Object.entries(instances)) {
+        if (!inst || usedUids.has(uid)) continue;
+        if (inst.itemId === savedItemId && gameData.items[inst.itemId]?.equipment?.slot === slot) {
+          resolvedUid = uid;
+          break;
+        }
+      }
+    }
+
+    if (resolvedUid) {
+      nextEquipped[slot] = resolvedUid;
+      usedUids.add(resolvedUid);
+      equippedCount += 1;
+    } else {
+      nextEquipped[slot] = null;
+      if (savedUid || savedItemId) missingCount += 1;
+    }
+  }
+
+  // 驗證切換後倉庫格數不會超過上限
+  const projectedUsed = getUsedInventorySlots(state, usedUids);
+  if (projectedUsed > state.inventory.capacity) {
+    return { ok: false, reason: 'inventory_full', loadout: target };
+  }
+
+  state.player.equipped = nextEquipped;
+  state.player.activeLoadoutId = loadoutId;
+
+  if (target.includeConsumables !== false) {
+    if (target.foodItemId && gameData.items[target.foodItemId]?.consumable?.healAmount) {
+      state.player.foodSlot.itemId = target.foodItemId;
+    } else if (target.foodItemId === null) {
+      state.player.foodSlot.itemId = null;
+    }
+
+    const desiredPot =
+      target.potionItemId && gameData.items[target.potionItemId]?.consumable?.potion ? target.potionItemId : null;
+    if ((state.player.potionSlot?.itemId || null) !== desiredPot) {
+      setPotionSlot(state, desiredPot, gameData);
+    }
+  }
+
+  const derived = derivePlayerStats(state, gameData);
+  if (state.player.hp > derived.maxHp) {
+    state.player.hp = derived.maxHp;
+  }
+
+  return { ok: true, loadout: target, equippedCount, missingCount };
+}
+
+export function renameLoadout(state, loadoutId, newName) {
+  const loadouts = ensureLoadouts(state);
+  const target = loadouts.find((l) => l.id === loadoutId);
+  if (!target) return { ok: false, reason: 'not_found' };
+  const cleaned = String(newName || '').trim().slice(0, 16);
+  if (!cleaned) return { ok: false, reason: 'empty_name' };
+  target.name = cleaned;
+  return { ok: true, loadout: target };
+}
+
+export function setLoadoutIncludeConsumables(state, loadoutId, enabled) {
+  const loadouts = ensureLoadouts(state);
+  const target = loadouts.find((l) => l.id === loadoutId);
+  if (!target) return { ok: false, reason: 'not_found' };
+  target.includeConsumables = Boolean(enabled);
+  return { ok: true, loadout: target };
+}
+
+export function clearLoadout(state, loadoutId) {
+  const loadouts = ensureLoadouts(state);
+  const target = loadouts.find((l) => l.id === loadoutId);
+  if (!target) return { ok: false, reason: 'not_found' };
+  target.equipped = { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null };
+  target.itemIds = { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null };
+  target.foodItemId = null;
+  target.potionItemId = null;
+  if (state.player.activeLoadoutId === loadoutId) {
+    state.player.activeLoadoutId = null;
+  }
+  return { ok: true, loadout: target };
+}
+
+/**
  * 檢查是否擁有足夠原料執行一次配方
  */
 export function hasRecipeInputs(state, recipe) {
@@ -198,7 +487,7 @@ export function hasRecipeInputs(state, recipe) {
 }
 
 /**
- * 加工前檢查倉庫容量（規格 4.2 滿倉防死鎖規則）：
+ * 加工前檢查倉庫容量（規格 4.2 滿倉防死鎖規則 + V0.2.1 同款無詞綴裝備共用格位）：
  * 扣除「本輪剛好耗盡原料而釋出的格數」，再計算本輪產出最多需要的新格數。
  */
 export function canFitRecipeOutputs(state, recipe, gameData) {
@@ -216,6 +505,7 @@ export function canFitRecipeOutputs(state, recipe, gameData) {
 
   let neededSlots = 0;
   const countedNewStackables = new Set();
+  const countedNewPlainEquip = new Set();
 
   for (const output of recipe.outputs || []) {
     const itemDef = gameData.items[output.itemId];
@@ -229,8 +519,9 @@ export function canFitRecipeOutputs(state, recipe, gameData) {
         countedNewStackables.add(output.itemId);
         neededSlots += 1;
       }
-    } else {
-      neededSlots += output.qty;
+    } else if (!hasPlainBagEquip(state, output.itemId) && !countedNewPlainEquip.has(output.itemId)) {
+      countedNewPlainEquip.add(output.itemId);
+      neededSlots += 1;
     }
   }
 
@@ -249,14 +540,15 @@ export function getRecipeMastery(state, skillId, recipeId) {
 }
 
 /**
- * 取得單次配方動作耗時（毫秒，含單項熟練度＋公共池 10% 加速＋秘藥加速）
+ * 取得單次配方動作耗時（毫秒，含單項熟練度＋公共池 10% 加速＋裝備加速＋秘藥加速）
  */
 export function getRecipeActionTimeMs(state, recipe, gameData = null) {
   const mastery = state.skills[recipe.skillId]?.mastery?.[recipe.id] || { level: 1, xp: 0 };
   const masteryBonus = getMasterySpeedBonus(mastery.level);
   const poolBonus = gameData ? getMasteryPoolBonuses(state, recipe.skillId, gameData).speedBonus : 0;
+  const gearBonus = gameData ? getGearSkillSpeedBonus(state, gameData) : 0;
   const potionBonus = gameData ? getPotionSkillSpeedBonus(state, gameData) : 0;
-  return calcActionTimeMs(recipe.baseTimeMs, masteryBonus + poolBonus, 0, potionBonus);
+  return calcActionTimeMs(recipe.baseTimeMs, masteryBonus + poolBonus, gearBonus, potionBonus);
 }
 
 /**

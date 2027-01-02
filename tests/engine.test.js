@@ -30,6 +30,12 @@ import {
   getRecipeActionTimeMs,
   setPotionSlot,
   spendMasteryPoolOnRecipe,
+  expandInventoryCapacity,
+  getBagExpandCost,
+  sellDuplicateEquipment,
+  saveCurrentToLoadout,
+  applyLoadout,
+  renameLoadout,
 } from '../engine/actionRunner.js';
 import { startCombat, tickCombat, estimateCombatMetrics } from '../engine/combatEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
@@ -231,8 +237,8 @@ test('9. 詳細戰鬥屬性：命中對抗迴避、防禦減傷、暴擊與四�
   equipItem(state, vestUid, gameData);
 
   const geared = derivePlayerStats(state, gameData);
-  assert.equal(geared.evasion, 0.15);
-  assert.equal(geared.hazardResist.toxin, 15);
+  assert.equal(geared.evasion, 0.19);
+  assert.equal(geared.hazardResist.toxin, 20);
   assert.equal(geared.hazardResist.heat, 8);
   assert.equal(geared.defenseMitigation, Math.floor(0.5 * geared.defense));
 
@@ -649,5 +655,108 @@ test('23. V0.2 離線結算與存檔遷移：秘藥耗盡安全撤退、擊敗�
   assert.equal(summary.bossDefeatedId, 'boss_pyro_golem');
   assert.ok(state.progression.unlockedLayers.includes('layer_3'), '擊敗炎核巨像應解鎖第 3 層標記');
 });
+
+test('24. V0.2.1 倉庫減壓與擴容：同款無詞綴裝備共用 1 格、金幣擴充容量、一鍵清重複裝保護套組', () => {
+  const state = createInitialSaveState(1000);
+  // 加入 5 把相同無詞綴粗鐵短劍，應只佔 1 格倉庫
+  const uids = [];
+  for (let i = 0; i < 5; i += 1) {
+    uids.push(addEquipmentInstance(state, 'eq_crude_iron_sword'));
+  }
+  assert.equal(Object.keys(state.inventory.equipmentInstances).length, 5);
+  assert.equal(getUsedInventorySlots(state), 1, '5 把同款無詞綴裝備應合併只佔 1 格');
+
+  // 金幣擴容
+  const firstCost = getBagExpandCost(40);
+  assert.equal(firstCost, 200);
+  state.progression.gold = 100;
+  assert.equal(expandInventoryCapacity(state).ok, false);
+  state.progression.gold = 250;
+  const expRes = expandInventoryCapacity(state);
+  assert.equal(expRes.ok, true);
+  assert.equal(state.inventory.capacity, 50);
+  assert.equal(state.progression.gold, 50);
+
+  // 將第 1 把短劍穿在身上並存進套組 1，再卸下，確保一鍵清重複裝至少保留套組綁定那把
+  equipItem(state, uids[0], gameData);
+  saveCurrentToLoadout(state, 'set_1', gameData);
+  unequipSlot(state, 'weapon', gameData);
+
+  const dupRes = sellDuplicateEquipment(state, gameData);
+  assert.equal(dupRes.ok, true);
+  assert.equal(dupRes.soldCount, 4, '應售出 4 把多餘複本並保留 1 把套組綁定短劍');
+  assert.ok(state.inventory.equipmentInstances[uids[0]], '被套組綁定的裝備不應被清理誤刪');
+});
+
+test('25. V0.2.1 自訂裝備配套：共用裝備切換、連帶切口糧秘藥、Base64 往返保留', () => {
+  const state = createInitialSaveState(1000);
+  const bladeUid = addEquipmentInstance(state, 'eq_copper_blade');
+  const magmaUid = addEquipmentInstance(state, 'eq_magma_greatsword');
+  const helmUid = addEquipmentInstance(state, 'eq_sulfur_helm');
+  addStackable(state, 'food_moss_stew', 10);
+  addStackable(state, 'food_magma_roast', 10);
+  addStackable(state, 'pot_heat_ward', 2);
+  addStackable(state, 'pot_swift_hands', 2);
+
+  // 套組 1：速刷組（苔銅長劍 + 硫鋼頭盔 + 苔菇燉湯 + 疾行秘藥）
+  equipItem(state, bladeUid, gameData);
+  equipItem(state, helmUid, gameData);
+  state.player.foodSlot.itemId = 'food_moss_stew';
+  setPotionSlot(state, 'pot_swift_hands', gameData);
+  renameLoadout(state, 'set_1', '速刷裝');
+  saveCurrentToLoadout(state, 'set_1', gameData);
+
+  // 套組 2：抗熱王組（熔岩重劍 + 共用同頂硫鋼頭盔 + 熔岩炙肉 + 耐熱秘藥）
+  equipItem(state, magmaUid, gameData);
+  state.player.foodSlot.itemId = 'food_magma_roast';
+  setPotionSlot(state, 'pot_heat_ward', gameData);
+  renameLoadout(state, 'set_2', '抗熱裝');
+  saveCurrentToLoadout(state, 'set_2', gameData);
+
+  // 一鍵切回套組 1
+  const sw1 = applyLoadout(state, 'set_1', gameData);
+  assert.equal(sw1.ok, true);
+  assert.equal(state.player.equipped.weapon, bladeUid);
+  assert.equal(state.player.equipped.head, helmUid);
+  assert.equal(state.player.foodSlot.itemId, 'food_moss_stew');
+  assert.equal(state.player.potionSlot.itemId, 'pot_swift_hands');
+
+  // 一鍵切到套組 2
+  const sw2 = applyLoadout(state, 'set_2', gameData);
+  assert.equal(sw2.ok, true);
+  assert.equal(state.player.equipped.weapon, magmaUid);
+  assert.equal(state.player.equipped.head, helmUid);
+  assert.equal(state.player.foodSlot.itemId, 'food_magma_roast');
+  assert.equal(state.player.potionSlot.itemId, 'pot_heat_ward');
+
+  // Base64 存檔往返應完整保留自訂名稱與套組
+  const b64 = exportSaveBase64(state);
+  const restored = pruneUnknownItems(importSaveBase64(b64, 2000), gameData);
+  assert.equal(restored.player.loadouts[0].name, '速刷裝');
+  assert.equal(restored.player.loadouts[1].name, '抗熱裝');
+  assert.equal(restored.player.activeLoadoutId, 'set_2');
+});
+
+test('26. V0.2.1 裝備定位分化：生活加速裝備縮短動作耗時、苔銅長劍攻速快於熔岩重劍', () => {
+  const state = createInitialSaveState(1000);
+  const baseTime = getRecipeActionTimeMs(state, gameData.recipes.mine_crude_iron, gameData);
+
+  const glovesUid = addEquipmentInstance(state, 'eq_moss_gloves');
+  const bootsUid = addEquipmentInstance(state, 'eq_moss_boots');
+  equipItem(state, glovesUid, gameData);
+  equipItem(state, bootsUid, gameData);
+
+  const derived = derivePlayerStats(state, gameData);
+  assert.equal(derived.skillSpeedBonus, 0.1, '苔織護手(6%) + 苔林長靴(4%) 應提供 10% 生活加速');
+  const boostedTime = getRecipeActionTimeMs(state, gameData.recipes.mine_crude_iron, gameData);
+  assert.equal(boostedTime, Math.floor(baseTime * 0.9), '生活加速裝備應直接縮短生活技能動作耗時');
+
+  // 確認流派分化：苔銅長劍攻速明顯快於熔岩重劍，熔岩重劍單擊攻擊明顯高於苔銅長劍
+  const copper = gameData.items.eq_copper_blade.equipment.stats;
+  const magma = gameData.items.eq_magma_greatsword.equipment.stats;
+  assert.ok(copper.attackSpeedMs < magma.attackSpeedMs, '苔銅長劍應走高攻速定位');
+  assert.ok(magma.attack > copper.attack, '熔岩重劍應走高攻破防定位');
+});
+
 
 

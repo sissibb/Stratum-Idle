@@ -5,6 +5,14 @@ import {
   equipItem,
   unequipSlot,
   sellItem,
+  expandInventoryCapacity,
+  sellPlainEquipmentBatch,
+  sellDuplicateEquipment,
+  saveCurrentToLoadout,
+  applyLoadout,
+  renameLoadout,
+  setLoadoutIncludeConsumables,
+  clearLoadout,
   derivePlayerStats,
   setPotionSlot,
   spendMasteryPoolOnRecipe,
@@ -69,7 +77,12 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
 
   let uiState = {
     activeTab: 'mining',
+    skillLayerTabs: {},
+    combatLayerTab: null,
+    inventorySubTab: 'equipment',
     inventoryFilter: 'all',
+    inventoryTierFilter: 'all',
+    equipPickerSlot: null,
     showOfflineModal: Boolean(offlineSummary),
     showSaveModal: false,
   };
@@ -137,12 +150,40 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     getSnapshot,
 
     setTab(tab) {
-      uiState = { ...uiState, activeTab: tab };
+      uiState = { ...uiState, activeTab: tab, equipPickerSlot: null };
+      notify();
+    },
+
+    setSkillLayerTab(skillId, layerId) {
+      uiState = {
+        ...uiState,
+        skillLayerTabs: { ...uiState.skillLayerTabs, [skillId]: layerId },
+      };
+      notify();
+    },
+
+    setCombatLayerTab(layerId) {
+      uiState = { ...uiState, combatLayerTab: layerId };
+      notify();
+    },
+
+    setInventorySubTab(subTab) {
+      uiState = { ...uiState, inventorySubTab: subTab, equipPickerSlot: null };
       notify();
     },
 
     setInventoryFilter(filter) {
       uiState = { ...uiState, inventoryFilter: filter };
+      notify();
+    },
+
+    setInventoryTierFilter(tier) {
+      uiState = { ...uiState, inventoryTierFilter: tier };
+      notify();
+    },
+
+    setEquipPickerSlot(slot) {
+      uiState = { ...uiState, equipPickerSlot: slot || null };
       notify();
     },
 
@@ -355,6 +396,97 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       const res = sellItem(state, args, gameData);
       if (res.ok && res.goldGained > 0) {
         pushNotification(`售出獲得 ${res.goldGained} 金幣。`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    expandBag() {
+      const res = expandInventoryCapacity(state);
+      if (!res.ok) {
+        const msg =
+          res.reason === 'max_capacity'
+            ? '倉庫容量已達目前上限！'
+            : `金幣不足，擴充需要 ${res.cost.toLocaleString()} 金幣。`;
+        pushNotification(msg, 'warn');
+      } else {
+        pushNotification(`🎒 已花費 ${res.cost.toLocaleString()} 金幣，倉庫擴充至 ${res.newCapacity} 格！`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    sellPlainEquipBatch(itemId, qty) {
+      const res = sellPlainEquipmentBatch(state, itemId, qty, gameData);
+      if (res.ok && res.goldGained > 0) {
+        const name = gameData.items[itemId]?.name || itemId;
+        pushNotification(`售出 ${name} ×${res.soldCount}，獲得 ${res.goldGained.toLocaleString()} 金幣。`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    sellDuplicateEquip() {
+      const res = sellDuplicateEquipment(state, gameData);
+      if (!res.ok) {
+        pushNotification('目前沒有多餘的重複裝備可出售。', 'info');
+      } else {
+        pushNotification(`🧹 已清理重複裝備 ${res.soldCount} 件，獲得 ${res.goldGained.toLocaleString()} 金幣！`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    saveLoadout(loadoutId) {
+      const res = saveCurrentToLoadout(state, loadoutId, gameData);
+      if (res.ok) {
+        pushNotification(`💾 已將目前配裝儲存至「${res.loadout.name}」`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    applyLoadout(loadoutId) {
+      const res = applyLoadout(state, loadoutId, gameData);
+      if (!res.ok) {
+        const msg =
+          res.reason === 'inventory_full'
+            ? '倉庫空間不足，無法收起卸下的裝備，請先清理或擴充倉庫。'
+            : '無法套用此配裝套組。';
+        pushNotification(msg, 'warn');
+      } else if (res.missingCount > 0) {
+        pushNotification(
+          `⚡ 已切換「${res.loadout.name}」（裝備 ${res.equippedCount} 件，有 ${res.missingCount} 件原裝備已不存在而留空）`,
+          'warn'
+        );
+      } else {
+        pushNotification(`⚡ 已一鍵切換配裝：「${res.loadout.name}」`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    renameLoadout(loadoutId, newName) {
+      const res = renameLoadout(state, loadoutId, newName);
+      if (!res.ok) {
+        pushNotification('套組名稱不可為空白。', 'warn');
+      } else {
+        pushNotification(`✏️ 套組已更名為「${res.loadout.name}」`, 'info');
+      }
+      notify();
+      return res;
+    },
+
+    toggleLoadoutConsumables(loadoutId, enabled) {
+      const res = setLoadoutIncludeConsumables(state, loadoutId, enabled);
+      notify();
+      return res;
+    },
+
+    clearLoadout(loadoutId) {
+      const res = clearLoadout(state, loadoutId);
+      if (res.ok) {
+        pushNotification(`已清空配裝套組「${res.loadout.name}」。`, 'info');
       }
       notify();
       return res;
