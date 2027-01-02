@@ -41,6 +41,7 @@ import {
   computeEquipDiff,
   escapeHtml,
 } from './formatters.js';
+import { APP_VERSION, checkForRemoteUpdate, buildCacheBustedUrl } from '../version.js';
 
 const LIFE_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy'];
 const QUEUE_QUICK_COUNTS = [10, 50, 100, 200];
@@ -203,6 +204,7 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
 export function mountApp(rootEl, store) {
   rootEl.innerHTML = `
     <div class="app-shell">
+      <div id="update-banner" class="update-banner" role="status" aria-live="polite"></div>
       <header id="top-bar" class="top-bar"></header>
       <div class="app-body">
         <aside id="sidebar" class="sidebar"></aside>
@@ -214,6 +216,7 @@ export function mountApp(rootEl, store) {
     </div>
   `;
 
+  const updateBannerEl = rootEl.querySelector('#update-banner');
   const topBarEl = rootEl.querySelector('#top-bar');
   const sidebarEl = rootEl.querySelector('#sidebar');
   const mainViewEl = rootEl.querySelector('#main-view');
@@ -221,6 +224,7 @@ export function mountApp(rootEl, store) {
   const toastBarEl = rootEl.querySelector('#toast-bar');
   const modalRootEl = rootEl.querySelector('#modal-root');
 
+  let lastUpdateSig = '';
   let lastTopSig = '';
   let lastSidebarSig = '';
   let lastMainSig = '';
@@ -513,6 +517,33 @@ export function mountApp(rootEl, store) {
       store.clearLoadout(btn.dataset.loadoutId);
     } else if (action === 'set-food') {
       store.setFoodSlot(btn.dataset.itemId);
+    } else if (action === 'check-update') {
+      store.pushToast('🔄 正在檢查線上最新版本...', 'info');
+      checkForRemoteUpdate().then((res) => {
+        if (!res.ok) {
+          store.pushToast('⚠️ 無法連線檢查更新，請稍後再試。', 'warn');
+        } else if (res.hasUpdate) {
+          store.setAvailableUpdate({ version: res.remoteVersion, notes: res.notes }, { forceShow: true });
+        } else {
+          store.pushToast(`✅ 目前已是最新版本 V${APP_VERSION}！`, 'success');
+        }
+      });
+    } else if (action === 'apply-app-update') {
+      const targetVersion = btn.dataset.version || '';
+      store.saveNow(true);
+      const nextUrl = buildCacheBustedUrl(window.location.href, targetVersion);
+      const finishReload = () => window.location.replace(nextUrl);
+      if (globalThis.caches?.keys) {
+        globalThis.caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => globalThis.caches.delete(k))))
+          .catch(() => {})
+          .finally(finishReload);
+      } else {
+        finishReload();
+      }
+    } else if (action === 'dismiss-update-banner') {
+      store.dismissUpdateBanner();
     } else if (action === 'save-now') {
       store.saveNow(false);
     } else if (action === 'open-save-modal') {
@@ -775,7 +806,9 @@ export function mountApp(rootEl, store) {
     topBarEl.innerHTML = `
       <div class="brand">
         <span class="brand-title">層界拾荒錄</span>
-        <span class="brand-tag">Stratum Idle V0.2.2</span>
+        <button class="brand-tag brand-tag-btn" data-action="check-update" title="點擊立即檢查是否有新版本">
+          Stratum Idle V${APP_VERSION} 🔄
+        </button>
       </div>
 
       <div class="top-activity" data-fx-anchor="top-activity">
@@ -2596,7 +2629,31 @@ export function mountApp(rootEl, store) {
       .join('');
   }
 
+  function renderUpdateBanner(snap) {
+    const upd = snap.uiState.availableUpdate;
+    const sig = upd && !upd.dismissed ? `${upd.version}|${upd.notes || ''}` : '';
+    if (sig === lastUpdateSig) return;
+    lastUpdateSig = sig;
+
+    if (!sig) {
+      updateBannerEl.innerHTML = '';
+      return;
+    }
+
+    updateBannerEl.innerHTML = `
+      <div class="update-banner-text">
+        <strong>🎉 發現新版本 V${escapeHtml(upd.version)}</strong>
+        <span class="small-text">（目前 V${APP_VERSION}${upd.notes ? `｜${escapeHtml(upd.notes)}` : ''}）</span>
+      </div>
+      <div class="update-banner-actions">
+        <button class="btn btn-xs btn-primary" data-action="apply-app-update" data-version="${escapeHtml(upd.version)}">💾 存檔並立即更新</button>
+        <button class="btn btn-xs btn-outline" data-action="dismiss-update-banner">稍後</button>
+      </div>
+    `;
+  }
+
   const unsubscribe = store.subscribe((snap) => {
+    renderUpdateBanner(snap);
     renderTopBar(snap);
     renderSidebar(snap);
     renderMainView(snap);

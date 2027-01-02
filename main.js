@@ -2,14 +2,16 @@ import { loadGameDataBrowser } from './data/dataLoader.js';
 import { createStore } from './state/store.js';
 import { mountApp } from './ui/renderApp.js';
 import { STORAGE_KEY } from './state/saveManager.js';
+import { APP_VERSION, checkForRemoteUpdate } from './version.js';
 
 const TICK_INTERVAL_MS = 100;
 const AUTO_SAVE_INTERVAL_MS = 15000;
+const UPDATE_CHECK_INTERVAL_MS = 180000;
 
 async function bootstrap() {
   const rootEl = document.getElementById('app');
   try {
-    const gameData = await loadGameDataBrowser('./data');
+    const gameData = await loadGameDataBrowser('./data', APP_VERSION);
     const store = createStore(gameData);
     mountApp(rootEl, store);
 
@@ -35,8 +37,26 @@ async function bootstrap() {
       }
     }, TICK_INTERVAL_MS);
 
+    let lastUpdateCheckAt = 0;
+    const runSilentUpdateCheck = async () => {
+      const now = Date.now();
+      if (now - lastUpdateCheckAt < 15000) return;
+      lastUpdateCheckAt = now;
+      const res = await checkForRemoteUpdate();
+      if (res.ok && res.hasUpdate) {
+        store.setAvailableUpdate({ version: res.remoteVersion, notes: res.notes });
+      }
+    };
+
+    setTimeout(runSilentUpdateCheck, 3000);
+    setInterval(runSilentUpdateCheck, UPDATE_CHECK_INTERVAL_MS);
+
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') store.saveNow(true);
+      if (document.visibilityState === 'hidden') {
+        store.saveNow(true);
+      } else if (document.visibilityState === 'visible') {
+        runSilentUpdateCheck();
+      }
     });
 
     window.addEventListener('storage', (e) => {
