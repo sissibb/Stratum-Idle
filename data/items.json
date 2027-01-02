@@ -129,12 +129,12 @@
         "attack": 20,
         "defense": 2,
         "maxHp": 10,
-        "attackSpeedMs": 2000,
-        "accuracy": 0.06,
-        "evasion": 0.02,
-        "critChance": 0.08
+        "attackSpeedMs": 1550,
+        "accuracy": 0.08,
+        "evasion": 0.03,
+        "critChance": 0.12
       },
-      "hazardResist": { "toxin": 4 },
+      "hazardResist": { "toxin": 6 },
       "maxAffixes": 0
     }
   },
@@ -154,9 +154,10 @@
         "maxHp": 10,
         "accuracy": 0.04,
         "evasion": 0.03,
-        "critChance": 0.02
+        "critChance": 0.02,
+        "actionSpeedBonus": 0.06
       },
-      "hazardResist": { "toxin": 4 },
+      "hazardResist": { "toxin": 6 },
       "maxAffixes": 0
     }
   },
@@ -175,10 +176,11 @@
         "defense": 3,
         "maxHp": 15,
         "accuracy": 0,
-        "evasion": 0.06,
-        "critChance": 0
+        "evasion": 0.08,
+        "critChance": 0,
+        "actionSpeedBonus": 0.04
       },
-      "hazardResist": { "toxin": 5 },
+      "hazardResist": { "toxin": 8 },
       "maxAffixes": 0
     }
   },
@@ -241,10 +243,10 @@
         "defense": 10,
         "maxHp": 45,
         "accuracy": 0.02,
-        "evasion": 0.04,
+        "evasion": 0.06,
         "critChance": 0.02
       },
-      "hazardResist": { "toxin": 10, "heat": 8 },
+      "hazardResist": { "toxin": 12, "heat": 8 },
       "maxAffixes": 0
     }
   },
@@ -263,10 +265,10 @@
         "defense": 5,
         "maxHp": 30,
         "accuracy": 0.03,
-        "evasion": 0.03,
+        "evasion": 0.04,
         "critChance": 0.05
       },
-      "hazardResist": { "heat": 10, "toxin": 6 },
+      "hazardResist": { "heat": 10, "toxin": 10 },
       "maxAffixes": 0
     }
   },
@@ -426,13 +428,13 @@
     "equipment": {
       "slot": "weapon",
       "stats": {
-        "attack": 34,
+        "attack": 36,
         "defense": 3,
         "maxHp": 20,
-        "attackSpeedMs": 2100,
-        "accuracy": 0.06,
-        "evasion": 0.01,
-        "critChance": 0.1
+        "attackSpeedMs": 2250,
+        "accuracy": 0.05,
+        "evasion": 0,
+        "critChance": 0.09
       },
       "hazardResist": { "heat": 6 },
       "maxAffixes": 0
@@ -472,13 +474,13 @@
       "slot": "body",
       "stats": {
         "attack": 3,
-        "defense": 16,
-        "maxHp": 75,
+        "defense": 17,
+        "maxHp": 80,
         "accuracy": 0.02,
-        "evasion": 0.02,
+        "evasion": -0.02,
         "critChance": 0.02
       },
-      "hazardResist": { "heat": 14, "shock": 4 },
+      "hazardResist": { "heat": 15, "shock": 4 },
       "maxAffixes": 0
     }
   },
@@ -498,7 +500,8 @@
         "maxHp": 25,
         "accuracy": 0.06,
         "evasion": 0.03,
-        "critChance": 0.06
+        "critChance": 0.07,
+        "actionSpeedBonus": 0.08
       },
       "hazardResist": { "heat": 8 },
       "maxAffixes": 0

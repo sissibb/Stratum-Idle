@@ -11,6 +11,18 @@ function stringArray(v) { return Array.isArray(v) ? [...new Set(v.filter((x) => 
 
 const DEFAULT_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy', 'combat'];
 
+function createDefaultLoadouts() {
+  return [1, 2, 3].map((n) => ({
+    id: `set_${n}`,
+    name: `套組 ${n}`,
+    equipped: { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null },
+    itemIds: { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null },
+    includeConsumables: true,
+    foodItemId: null,
+    potionItemId: null,
+  }));
+}
+
 /**
  * 建立初始存檔狀態（符合規格 5.5 saveState.json 結構）
  */
@@ -53,6 +65,8 @@ export function createInitialSaveState(nowMs = Date.now()) {
       },
       foodSlot: { itemId: null, autoEatThreshold: 0.4 },
       potionSlot: { itemId: null, remainingCharges: 0 },
+      activeLoadoutId: null,
+      loadouts: createDefaultLoadouts(),
     },
     activeAction: {
       type: 'idle',
@@ -176,6 +190,33 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
   const activeQueueItemId =
     actionType === 'skill' && rawActiveQId && seenQueueIds.has(rawActiveQId) ? rawActiveQId : null;
 
+  const rawLoadouts = Array.isArray(rawPlayer.loadouts) ? rawPlayer.loadouts : [];
+  const defaultLoadouts = createDefaultLoadouts();
+  const loadouts = defaultLoadouts.map((def, idx) => {
+    const src = rawLoadouts.find((l) => l && typeof l === 'object' && l.id === def.id) || rawLoadouts[idx];
+    if (!src || typeof src !== 'object') return def;
+    const lEq = {};
+    const lIds = {};
+    for (const slot of EQUIP_SLOTS) {
+      const uid = stringOrNull(src.equipped?.[slot]);
+      lEq[slot] = uid && equipmentInstances[uid] ? uid : null;
+      const itemId = stringOrNull(src.itemIds?.[slot]);
+      lIds[slot] = itemId || (lEq[slot] ? equipmentInstances[lEq[slot]].itemId : null);
+    }
+    const cleanName = typeof src.name === 'string' && src.name.trim() ? src.name.trim().slice(0, 16) : def.name;
+    return {
+      id: def.id,
+      name: cleanName,
+      equipped: lEq,
+      itemIds: lIds,
+      includeConsumables: src.includeConsumables !== false,
+      foodItemId: stringOrNull(src.foodItemId),
+      potionItemId: stringOrNull(src.potionItemId),
+    };
+  });
+  const rawActiveLoadoutId = stringOrNull(rawPlayer.activeLoadoutId);
+  const activeLoadoutId = loadouts.some((l) => l.id === rawActiveLoadoutId) ? rawActiveLoadoutId : null;
+
   const state = {
     saveVersion: SAVE_VERSION,
     meta: {
@@ -206,6 +247,8 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
         itemId: stringOrNull(rawPotion.itemId),
         remainingCharges: nonNegInt(rawPotion.remainingCharges, 0),
       },
+      activeLoadoutId,
+      loadouts,
     },
     activeAction: {
       type: actionType,
@@ -285,6 +328,29 @@ export function pruneUnknownItems(state, gameData) {
   }
   if (state.player.potionSlot?.itemId && !gameData.items[state.player.potionSlot.itemId]?.consumable?.potion) {
     state.player.potionSlot = { itemId: null, remainingCharges: 0 };
+  }
+  if (Array.isArray(state.player.loadouts)) {
+    for (const loadout of state.player.loadouts) {
+      for (const slot of EQUIP_SLOTS) {
+        const uid = loadout.equipped?.[slot];
+        if (uid) {
+          const inst = state.inventory.equipmentInstances[uid];
+          if (!inst || gameData.items[inst.itemId]?.equipment?.slot !== slot) {
+            loadout.equipped[slot] = null;
+          }
+        }
+        const itemId = loadout.itemIds?.[slot];
+        if (itemId && gameData.items[itemId]?.equipment?.slot !== slot) {
+          loadout.itemIds[slot] = null;
+        }
+      }
+      if (loadout.foodItemId && !gameData.items[loadout.foodItemId]?.consumable?.healAmount) {
+        loadout.foodItemId = null;
+      }
+      if (loadout.potionItemId && !gameData.items[loadout.potionItemId]?.consumable?.potion) {
+        loadout.potionItemId = null;
+      }
+    }
   }
   if (state.actionQueue && Array.isArray(state.actionQueue.items) && gameData.recipes) {
     state.actionQueue.items = state.actionQueue.items.filter((q) => {
