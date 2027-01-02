@@ -45,5 +45,53 @@
       { "itemId": "mat_crab_shell", "minQty": 1, "maxQty": 2, "chance": 1.0 },
       { "itemId": "eq_moss_vest", "minQty": 1, "maxQty": 1, "chance": 0.2 }
     ]
+  },
+  "mon_lava_slime": {
+    "id": "mon_lava_slime",
+    "layerId": "layer_2",
+    "name": "熔岩史萊姆",
+    "isBoss": false,
+    "damageType": "heat",
+    "stats": { "maxHp": 260, "attack": 24, "defense": 8, "attackSpeedMs": 2500, "accuracy": 0.88, "evasion": 0.06 },
+    "respawnTimeMs": 1800,
+    "combatXp": 95,
+    "goldRange": [20, 36],
+    "drops": [
+      { "itemId": "ore_sulfur_crystal", "minQty": 1, "maxQty": 2, "chance": 0.55 },
+      { "itemId": "mat_ember_moss", "minQty": 1, "maxQty": 2, "chance": 0.45 },
+      { "itemId": "mat_slime_gel", "minQty": 1, "maxQty": 2, "chance": 0.5 }
+    ]
+  },
+  "mon_sulfur_lizard": {
+    "id": "mon_sulfur_lizard",
+    "layerId": "layer_2",
+    "name": "硫磺蜥蜴",
+    "isBoss": false,
+    "damageType": "heat",
+    "stats": { "maxHp": 420, "attack": 32, "defense": 12, "attackSpeedMs": 2300, "accuracy": 0.9, "evasion": 0.1 },
+    "respawnTimeMs": 2000,
+    "combatXp": 165,
+    "goldRange": [38, 62],
+    "drops": [
+      { "itemId": "ore_magma_iron", "minQty": 1, "maxQty": 2, "chance": 0.5 },
+      { "itemId": "mat_ash_herb", "minQty": 1, "maxQty": 2, "chance": 0.5 },
+      { "itemId": "mat_pyro_core", "minQty": 1, "maxQty": 1, "chance": 0.25 }
+    ]
+  },
+  "boss_pyro_golem": {
+    "id": "boss_pyro_golem",
+    "layerId": "layer_2",
+    "name": "炎核巨像",
+    "isBoss": true,
+    "damageType": "heat",
+    "stats": { "maxHp": 850, "attack": 44, "defense": 18, "attackSpeedMs": 2700, "accuracy": 0.92, "evasion": 0.08 },
+    "respawnTimeMs": 3200,
+    "combatXp": 420,
+    "goldRange": [120, 190],
+    "drops": [
+      { "itemId": "mat_pyro_core", "minQty": 2, "maxQty": 3, "chance": 1.0 },
+      { "itemId": "ore_magma_iron", "minQty": 2, "maxQty": 4, "chance": 0.8 },
+      { "itemId": "eq_pyro_signet", "minQty": 1, "maxQty": 1, "chance": 0.25 }
+    ]
   }
 }

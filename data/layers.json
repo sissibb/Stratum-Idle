@@ -13,9 +13,19 @@
     "id": "layer_2",
     "order": 2,
     "name": "硫磺熔洞",
-    "description": "高溫硫磺蒸氣瀰漫的深層裂谷（V0.2 開放探索，需擊敗苔甲巨蟹解鎖標記）。",
+    "description": "高溫硫磺蒸氣瀰漫的深層裂谷，蘊藏硫磺結晶、熔岩鐵礦與耐火藥草。高溫抗性未達 25 將持續受到灼燒。",
     "unlockCondition": { "type": "defeat_boss", "targetId": "boss_moss_crab" },
     "hazard": { "type": "heat", "requirement": 25, "damagePctPerSec": 0.03 },
+    "monsterIds": ["mon_lava_slime", "mon_sulfur_lizard"],
+    "bossId": "boss_pyro_golem"
+  },
+  "layer_3": {
+    "id": "layer_3",
+    "order": 3,
+    "name": "齒輪廢都",
+    "description": "遠古魔導工坊遺址，雷蝕電弧在斷垣間跳動（V0.3 開放探索與魔偶自動化，需擊敗炎核巨像解鎖標記）。",
+    "unlockCondition": { "type": "defeat_boss", "targetId": "boss_pyro_golem" },
+    "hazard": { "type": "shock", "requirement": 30, "damagePctPerSec": 0.04 },
     "monsterIds": [],
     "bossId": ""
   }

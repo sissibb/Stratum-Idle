@@ -8,6 +8,9 @@ import {
   calcActionTimeMs,
   calcHitDamage,
   derivePlayerStats,
+  calcLayerHazardDps,
+  getMasteryPoolBonuses,
+  getMasteryPoolCap,
 } from '../engine/formulas.js';
 import {
   getUsedInventorySlots,
@@ -24,6 +27,9 @@ import {
   setQueueLoop,
   startQueue,
   calcRecipeMetrics,
+  getRecipeActionTimeMs,
+  setPotionSlot,
+  spendMasteryPoolOnRecipe,
 } from '../engine/actionRunner.js';
 import { startCombat, tickCombat, estimateCombatMetrics } from '../engine/combatEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
@@ -491,4 +497,157 @@ test('19. UI 效率預測與裝備差值計算正確', () => {
   );
   assert.ok(diff.some((d) => d.text.includes('攻 +') && d.tone === 'up'));
 });
+
+test('20. V0.2 環境減益：依抗性缺口比例扣血、達標完全免疫、線上戰鬥每秒觸發灼燒', () => {
+  const layer2 = gameData.layers.layer_2;
+  const zeroRes = calcLayerHazardDps(layer2, { maxHp: 200, hazardResist: { heat: 0 } });
+  assert.equal(zeroRes.active, true);
+  assert.equal(zeroRes.dps, 6); // 200 * 0.03 * (25/25)
+
+  const partialRes = calcLayerHazardDps(layer2, { maxHp: 200, hazardResist: { heat: 22 } });
+  assert.equal(partialRes.active, true);
+  assert.equal(partialRes.dps, 1); // ceil(200 * 0.03 * (3/25)) = ceil(0.72) = 1
+
+  const immuneRes = calcLayerHazardDps(layer2, { maxHp: 200, hazardResist: { heat: 25 } });
+  assert.equal(immuneRes.active, false);
+  assert.equal(immuneRes.dps, 0);
+
+  // 線上第 2 層戰鬥未達抗性門檻時，1 秒內應扣環境灼燒並發出 hazard 特效
+  const state = createInitialSaveState(1000);
+  state.progression.unlockedLayers.push('layer_2');
+  state.skills.combat.level = 15;
+  state.player.hp = derivePlayerStats(state, gameData).maxHp;
+  const startHp = state.player.hp;
+
+  const startRes = startCombat(state, 'mon_lava_slime', gameData);
+  assert.equal(startRes.ok, true);
+
+  const res = tickCombat(state, 1000, gameData, () => 0.99); // 高亂數讓雙方攻擊先 miss，隔離環境傷
+  const hazardEffects = res.hitEffects.filter((e) => e.kind === 'hazard');
+  assert.ok(hazardEffects.length >= 1, '應觸發環境灼燒特效');
+  assert.ok(res.hazardDamageTaken > 0, '應記錄環境灼燒承傷');
+  assert.ok(state.player.hp < startHp, '未達高溫抗性門檻應被環境灼燒扣血');
+});
+
+test('21. V0.2 秘藥鍊金與秘藥槽：技能加速秘藥自動補瓶、戰鬥抗熱秘藥免疫第 2 層灼燒', () => {
+  const state = createInitialSaveState(1000);
+  // 1) 鍊金調製疾行秘藥
+  addStackable(state, 'mat_slime_gel', 4);
+  addStackable(state, 'mat_cave_berry', 4);
+  const startAlch = startSkillAction(state, 'alchemy', 'alch_swift_hands', gameData);
+  assert.equal(startAlch.ok, true);
+  const alchTick = tickSkillAction(state, 6000, gameData, () => 0.5);
+  assert.ok(alchTick.completions >= 1);
+  assert.ok((state.inventory.stackables.pot_swift_hands || 0) >= 1);
+
+  // 裝備疾行秘藥（-15% 動作耗時）
+  const baseMineTime = getRecipeActionTimeMs(state, gameData.recipes.mine_crude_iron, gameData);
+  addStackable(state, 'pot_swift_hands', 2);
+  const equipPot = setPotionSlot(state, 'pot_swift_hands', gameData);
+  assert.equal(equipPot.ok, true);
+  const boostedMineTime = getRecipeActionTimeMs(state, gameData.recipes.mine_crude_iron, gameData);
+  assert.ok(boostedMineTime < baseMineTime, '疾行秘藥應縮短生活技能動作時間');
+
+  // 執行挖礦應消耗秘藥次數並於歸零時自動從倉庫補充新瓶
+  state.player.potionSlot.remainingCharges = 1;
+  const stockBefore = state.inventory.stackables.pot_swift_hands;
+  startSkillAction(state, 'mining', 'mine_crude_iron', gameData);
+  tickSkillAction(state, boostedMineTime * 2 + 100, gameData, () => 0.5);
+  assert.equal(state.inventory.stackables.pot_swift_hands, stockBefore - 1, '次數歸零後應自動消耗一瓶補滿次數');
+
+  // 2) 裝備耐熱秘藥（+15 高溫抗性）搭配第 1 層頂裝（22 高溫抗性）達到 37 >= 25 免疫灼燒
+  for (const eqId of ['eq_crude_iron_helm', 'eq_moss_vest', 'eq_crab_charm']) {
+    const uid = addEquipmentInstance(state, eqId);
+    equipItem(state, uid, gameData);
+  }
+  assert.equal(derivePlayerStats(state, gameData).hazardResist.heat, 22);
+  addStackable(state, 'pot_heat_ward', 2);
+  setPotionSlot(state, 'pot_heat_ward', gameData);
+  const withHeatPot = derivePlayerStats(state, gameData);
+  assert.equal(withHeatPot.hazardResist.heat, 37);
+  assert.equal(calcLayerHazardDps(gameData.layers.layer_2, withHeatPot).active, false);
+});
+
+test('22. V0.2 熟練公共池里程碑（10%/25%/50%/95%）與手動分配升熟練等級', () => {
+  const state = createInitialSaveState(1000);
+  const cap = getMasteryPoolCap('smithing', gameData);
+  assert.ok(cap >= 5000);
+
+  // 未達 10%
+  state.skills.smithing.masteryPoolXp = 0;
+  const b0 = getMasteryPoolBonuses(state, 'smithing', gameData);
+  assert.equal(b0.speedBonus, 0);
+  assert.equal(b0.xpMultiplier, 1.0);
+  assert.equal(b0.preserveChance, 0);
+  assert.equal(b0.doubleChance, 0);
+
+  // 達 95% 全部里程碑點亮
+  state.skills.smithing.masteryPoolXp = Math.ceil(cap * 0.96);
+  const b95 = getMasteryPoolBonuses(state, 'smithing', gameData);
+  assert.equal(b95.speedBonus, 0.05);
+  assert.equal(b95.xpMultiplier, 1.1);
+  assert.equal(b95.preserveChance, 0.1);
+  assert.equal(b95.doubleChance, 0.1);
+
+  // 測試 50% 省料與 95% 雙倍產出（rng = 0.01 < 0.1 必觸發）
+  addStackable(state, 'ore_crude_iron', 4);
+  addStackable(state, 'wood_moss', 2);
+  startSkillAction(state, 'smithing', 'smith_crude_iron_sword', gameData);
+  const dur = getRecipeActionTimeMs(state, gameData.recipes.smith_crude_iron_sword, gameData);
+  const tickRes = tickSkillAction(state, dur + 10, gameData, () => 0.01);
+  assert.equal(tickRes.completions, 1);
+  assert.equal(state.inventory.stackables.ore_crude_iron, 4, '觸發 50% 省料里程碑時應保留原料');
+  assert.equal(Object.keys(state.inventory.equipmentInstances).length, 2, '觸發 95% 雙倍產出時應獲得 2 件裝備');
+
+  // 測試手動消耗公共池經驗提升單配方熟練等級
+  const poolBefore = state.skills.smithing.masteryPoolXp;
+  const lvBefore = state.skills.smithing.mastery.smith_crude_iron_sword.level;
+  const spendRes = spendMasteryPoolOnRecipe(state, 'smithing', 'smith_crude_iron_sword', gameData);
+  assert.equal(spendRes.ok, true);
+  assert.equal(state.skills.smithing.mastery.smith_crude_iron_sword.level, lvBefore + 1);
+  assert.ok(state.skills.smithing.masteryPoolXp < poolBefore);
+});
+
+test('23. V0.2 離線結算與存檔遷移：秘藥耗盡安全撤退、擊敗炎核巨像解鎖第 3 層、V0.1 舊存檔補齊 alchemy', () => {
+  // 1) V0.1 舊存檔遷移應補齊 alchemy 技能
+  const legacyV01 = createInitialSaveState(1000);
+  delete legacyV01.skills.alchemy;
+  const migrated = migrateSaveState(legacyV01, 2000);
+  assert.equal(migrated.skills.alchemy.level, 1);
+
+  // 2) 離線第 2 層討伐炎核巨像（裝備 T2 頂裝＋炎核秘藥＋大量高階口糧）解鎖第 3 層
+  const state = createInitialSaveState(1000);
+  state.progression.unlockedLayers.push('layer_2');
+  state.skills.combat.level = 30;
+  for (const eqId of [
+    'eq_magma_greatsword',
+    'eq_sulfur_helm',
+    'eq_magma_plate',
+    'eq_ember_gauntlets',
+    'eq_ash_greaves',
+    'eq_pyro_signet',
+  ]) {
+    const uid = addEquipmentInstance(state, eqId);
+    equipItem(state, uid, gameData);
+  }
+  addStackable(state, 'food_magma_roast', 50);
+  state.player.foodSlot.itemId = 'food_magma_roast';
+  state.player.foodSlot.autoEatThreshold = 0.45;
+  const potCharges = gameData.items.pot_flame_elixir.consumable.potion.charges;
+  addStackable(state, 'pot_flame_elixir', 1);
+  setPotionSlot(state, 'pot_flame_elixir', gameData);
+  state.player.hp = derivePlayerStats(state, gameData).maxHp;
+
+  startCombat(state, 'boss_pyro_golem', gameData);
+  state.meta.lastSavedAt = 1000;
+  // 離線 2 小時，秘藥總次數等於 1 瓶次數，應在擊殺完該次數（含首殺炎核巨像解鎖第 3 層）後因秘藥耗盡安全撤退
+  const summary = calculateOfflineProgress(state, 1000 + 2 * 3600 * 1000, gameData, () => 0.5);
+  assert.equal(summary.completions, potCharges, `戰鬥秘藥剩 ${potCharges} 次時離線應在 ${potCharges} 隻處安全停機`);
+  assert.equal(summary.retreated, true);
+  assert.equal(summary.retreatReason, 'potion_exhausted');
+  assert.equal(summary.bossFirstDefeated, true);
+  assert.equal(summary.bossDefeatedId, 'boss_pyro_golem');
+  assert.ok(state.progression.unlockedLayers.includes('layer_3'), '擊敗炎核巨像應解鎖第 3 層標記');
+});
+
 

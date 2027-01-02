@@ -1,8 +1,16 @@
 export const MAX_LEVEL = 99;
 export const MIN_ACTION_TIME_MS = 400;
 export const MASTERY_POOL_RATIO = 0.25;
+export const MASTERY_POOL_PER_RECIPE = 5000;
 export const BASE_UNARMED_SPEED_MS = 2400;
 export const RESIST_TYPES = ['heat', 'toxin', 'shock', 'void'];
+
+export const MASTERY_POOL_MILESTONES = [
+  { threshold: 0.1, label: '10%', desc: '動作速度額外 -5%' },
+  { threshold: 0.25, label: '25%', desc: '技能經驗 +10%' },
+  { threshold: 0.5, label: '50%', desc: '加工 10% 機率不消耗原料' },
+  { threshold: 0.95, label: '95%', desc: '產出 10% 機率雙倍獲得' },
+];
 
 export function xpForNextLevel(level) {
   const clamped = Math.max(1, Math.min(MAX_LEVEL, Math.floor(level)));
@@ -16,6 +24,52 @@ export function masteryXpForNextLevel(masteryLevel) {
 
 export function getMasterySpeedBonus(masteryLevel) {
   return Math.min(0.25, Math.max(0, (Math.floor(masteryLevel) - 1) * 0.005));
+}
+
+export function getMasteryPoolCap(skillId, gameData) {
+  if (!gameData?.recipes) return MASTERY_POOL_PER_RECIPE;
+  let count = 0;
+  for (const r of Object.values(gameData.recipes)) {
+    if (r.skillId === skillId) count += 1;
+  }
+  return Math.max(1, count) * MASTERY_POOL_PER_RECIPE;
+}
+
+export function getMasteryPoolBonuses(state, skillId, gameData) {
+  const poolXp = Math.max(0, state?.skills?.[skillId]?.masteryPoolXp || 0);
+  const cap = getMasteryPoolCap(skillId, gameData);
+  const ratio = Math.min(1, poolXp / cap);
+  return {
+    poolXp,
+    cap,
+    ratio,
+    speedBonus: ratio >= 0.1 ? 0.05 : 0,
+    xpMultiplier: ratio >= 0.25 ? 1.1 : 1.0,
+    preserveChance: ratio >= 0.5 ? 0.1 : 0,
+    doubleChance: ratio >= 0.95 ? 0.1 : 0,
+  };
+}
+
+/**
+ * 取得目前啟用中的秘藥定義（有剩餘次數或倉庫仍有庫存即視為啟用）
+ */
+export function getActivePotionDef(state, gameData) {
+  const slot = state?.player?.potionSlot;
+  if (!slot?.itemId || !gameData?.items) return null;
+  const itemDef = gameData.items[slot.itemId];
+  if (!itemDef?.consumable?.potion) return null;
+  const hasCharges = (slot.remainingCharges || 0) > 0;
+  const hasStock = (state?.inventory?.stackables?.[slot.itemId] || 0) > 0;
+  if (!hasCharges && !hasStock) return null;
+  return itemDef;
+}
+
+export function getPotionSkillSpeedBonus(state, gameData) {
+  const potDef = getActivePotionDef(state, gameData);
+  if (!potDef) return 0;
+  const p = potDef.consumable.potion;
+  if (p.scope !== 'skill' && p.scope !== 'all') return 0;
+  return Math.max(0, p.effects?.actionSpeedBonus || 0);
 }
 
 export function calcActionTimeMs(baseTimeMs, masteryBonus = 0, gearBonus = 0, potionBonus = 0) {
@@ -40,6 +94,30 @@ export function calcMitigatedDamage(attack, defense, damageType = 'physical', ha
 export function calcEffectiveHitChance(attackerAccuracy = 0.8, defenderEvasion = 0) {
   const raw = Number(attackerAccuracy) - Number(defenderEvasion || 0);
   return Math.max(0.15, Math.min(0.98, Number(raw.toFixed(4))));
+}
+
+/**
+ * 計算層界環境減益每秒扣血（未達門檻時依抗性缺口比例減緩，達標則完全免疫）
+ */
+export function calcLayerHazardDps(layer, derivedStats) {
+  const h = layer?.hazard;
+  if (!h || !h.type || h.type === 'none' || !(h.requirement > 0) || !(h.damagePctPerSec > 0)) {
+    return { active: false, dps: 0, resist: 0, requirement: 0, type: 'none', deficitRatio: 0 };
+  }
+  const resist = Math.max(0, derivedStats?.hazardResist?.[h.type] || 0);
+  if (resist >= h.requirement) {
+    return { active: false, dps: 0, resist, requirement: h.requirement, type: h.type, deficitRatio: 0 };
+  }
+  const deficitRatio = (h.requirement - resist) / h.requirement;
+  const dps = Math.max(1, Math.ceil((derivedStats?.maxHp || 100) * h.damagePctPerSec * deficitRatio));
+  return {
+    active: true,
+    dps,
+    resist,
+    requirement: h.requirement,
+    type: h.type,
+    deficitRatio,
+  };
 }
 
 export function derivePlayerStats(state, gameData) {
@@ -96,12 +174,32 @@ export function derivePlayerStats(state, gameData) {
     }
   }
 
-  const maxHp = baseMaxHp + gearMaxHp;
-  const attack = baseAttack + gearAttack;
-  const defense = baseDefense + gearDefense;
-  const accuracy = Math.max(0.15, Math.min(0.98, Number((baseAccuracy + gearAccuracy).toFixed(4))));
-  const evasion = Math.max(0, Math.min(0.6, Number((baseEvasion + gearEvasion).toFixed(4))));
-  const critChance = Math.max(0, Math.min(0.6, Number((baseCritChance + gearCritChance).toFixed(4))));
+  let potionMaxHp = 0;
+  let potionAttack = 0;
+  let potionDefense = 0;
+  let potionAccuracy = 0;
+  let potionEvasion = 0;
+  let potionCritChance = 0;
+  const potDef = getActivePotionDef(state, gameData);
+  if (potDef && (potDef.consumable.potion.scope === 'combat' || potDef.consumable.potion.scope === 'all')) {
+    const eff = potDef.consumable.potion.effects || {};
+    potionAttack = eff.attack || 0;
+    potionDefense = eff.defense || 0;
+    potionMaxHp = eff.maxHp || 0;
+    potionAccuracy = eff.accuracy || 0;
+    potionEvasion = eff.evasion || 0;
+    potionCritChance = eff.critChance || 0;
+    for (const [hazardType, val] of Object.entries(eff.hazardResist || {})) {
+      hazardResist[hazardType] = (hazardResist[hazardType] || 0) + val;
+    }
+  }
+
+  const maxHp = baseMaxHp + gearMaxHp + potionMaxHp;
+  const attack = baseAttack + gearAttack + potionAttack;
+  const defense = baseDefense + gearDefense + potionDefense;
+  const accuracy = Math.max(0.15, Math.min(0.98, Number((baseAccuracy + gearAccuracy + potionAccuracy).toFixed(4))));
+  const evasion = Math.max(0, Math.min(0.6, Number((baseEvasion + gearEvasion + potionEvasion).toFixed(4))));
+  const critChance = Math.max(0, Math.min(0.6, Number((baseCritChance + gearCritChance + potionCritChance).toFixed(4))));
   const defenseMitigation = Math.floor(0.5 * defense);
 
   return {
@@ -115,19 +213,26 @@ export function derivePlayerStats(state, gameData) {
     critChance,
     critMultiplier,
     hazardResist,
+    activePotionId: potDef?.id || null,
     breakdown: {
       baseMaxHp,
       gearMaxHp,
+      potionMaxHp,
       baseAttack,
       gearAttack,
+      potionAttack,
       baseDefense,
       gearDefense,
+      potionDefense,
       baseAccuracy,
       gearAccuracy,
+      potionAccuracy,
       baseEvasion,
       gearEvasion,
+      potionEvasion,
       baseCritChance,
       gearCritChance,
+      potionCritChance,
     },
   };
 }

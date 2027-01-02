@@ -2,6 +2,7 @@ import {
   calcHitDamage,
   calcMitigatedDamage,
   calcEffectiveHitChance,
+  calcLayerHazardDps,
   derivePlayerStats,
 } from './formulas.js';
 import {
@@ -10,6 +11,7 @@ import {
   addEquipmentInstance,
   removeStackable,
   getItemCount,
+  consumePotionCharges,
   stopAction,
 } from './actionRunner.js';
 
@@ -84,6 +86,7 @@ export function startCombat(state, monsterId, gameData) {
       monsterHp: monster.stats.maxHp,
       playerAttackTimerMs: 0,
       monsterAttackTimerMs: 0,
+      hazardTimerMs: 0,
       respawnTimerMs: 0,
       inRespawn: false,
     },
@@ -93,9 +96,16 @@ export function startCombat(state, monsterId, gameData) {
 }
 
 /**
- * 確定性推算對指定魔物的平均擊殺時間、每小時收益、口糧續航與安全等級（供 UI 策略回饋）
+ * 確定性推算對指定魔物的平均擊殺時間、每小時收益、口糧續航、環境灼燒與安全等級（供 UI 策略回饋）
  */
-export function estimateCombatMetrics(derivedStats, monster, foodDef = null, foodQty = 0, autoEatThreshold = 0.4) {
+export function estimateCombatMetrics(
+  derivedStats,
+  monster,
+  foodDef = null,
+  foodQty = 0,
+  autoEatThreshold = 0.4,
+  layer = null
+) {
   const playerHitChance = calcEffectiveHitChance(derivedStats.accuracy, monster.stats.evasion || 0);
   const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, derivedStats.evasion);
   const basePlayerDmg = calcHitDamage(derivedStats.attack, monster.stats.defense);
@@ -117,7 +127,9 @@ export function estimateCombatMetrics(derivedStats, monster, foodDef = null, foo
     derivedStats.hazardResist
   );
   const monSwingsPerFight = Math.floor(fightTimeMs / monster.stats.attackSpeedMs);
-  const expectedDmgTakenPerKill = monSwingsPerFight * monHitChance * monMaxHit;
+  const hazard = calcLayerHazardDps(layer, derivedStats);
+  const hazardDmgPerKill = hazard.active ? hazard.dps * (fightTimeMs / 1000) : 0;
+  const expectedDmgTakenPerKill = monSwingsPerFight * monHitChance * monMaxHit + hazardDmgPerKill;
   const autoEatLine = Math.floor(derivedStats.maxHp * autoEatThreshold);
   const lethalRisk = monMaxHit >= autoEatLine || monMaxHit >= derivedStats.maxHp;
 
@@ -150,6 +162,8 @@ export function estimateCombatMetrics(derivedStats, monster, foodDef = null, foo
     killsPerHour,
     xpPerHour,
     goldPerHour,
+    hazard,
+    hazardDmgPerKill,
     expectedDmgTakenPerKill,
     foodPerHour,
     foodSustainMs,
@@ -224,12 +238,15 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
     foodConsumed: 0,
     damageDealt: 0,
     damageTaken: 0,
+    hazardDamageTaken: 0,
     critsDealt: 0,
     dodges: 0,
     playerDied: false,
     retreated: false,
     bossFirstDefeated: false,
+    bossDefeatedId: null,
     unlockedLayers: [],
+    potionExhausted: null,
     events: [],
     hitEffects: [],
   };
@@ -248,15 +265,47 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
     return result;
   }
 
+  const layer = gameData.layers?.[monster.layerId] || null;
+
   if (!state.activeAction.combatState) {
     state.activeAction.combatState = {
       monsterHp: monster.stats.maxHp,
       playerAttackTimerMs: 0,
       monsterAttackTimerMs: 0,
+      hazardTimerMs: 0,
       respawnTimerMs: 0,
       inRespawn: false,
     };
   }
+
+  const handlePlayerSurvivalCheck = (derived) => {
+    if (state.player.hp <= 0) {
+      result.playerDied = true;
+      result.events.push(`生命耗盡，緊急撤回營地休整！`);
+      state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
+      stopAction(state);
+      return true;
+    }
+
+    const eatRes = tryAutoEat(state, derived, gameData);
+    result.foodConsumed += eatRes.foodConsumed;
+    if (eatRes.foodConsumed > 0) {
+      pushHitEffect({ target: 'player', kind: 'heal', amount: Math.round(eatRes.hpHealed) });
+      result.events.push(`自動進食回復了 ${eatRes.hpHealed} 點生命`);
+    } else if (
+      state.settings?.autoRetreatOnLowFood &&
+      state.player.hp <= derived.maxHp * (state.player.foodSlot.autoEatThreshold ?? 0.4)
+    ) {
+      const foodId = state.player.foodSlot.itemId;
+      if (!foodId || getItemCount(state, foodId) === 0) {
+        result.retreated = true;
+        result.events.push(`口糧不足且生命低於安全線，已自動撤退！`);
+        stopAction(state);
+        return true;
+      }
+    }
+    return false;
+  };
 
   let remainingMs = Math.floor(dtMs);
   const STEP_MS = 100;
@@ -276,6 +325,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         cs.monsterHp = monster.stats.maxHp;
         cs.playerAttackTimerMs = 0;
         cs.monsterAttackTimerMs = 0;
+        cs.hazardTimerMs = 0;
       }
       continue;
     }
@@ -288,6 +338,21 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
 
     cs.playerAttackTimerMs += step;
     cs.monsterAttackTimerMs += step;
+    cs.hazardTimerMs = (cs.hazardTimerMs || 0) + step;
+
+    // 層界環境減益：每秒結算一次（抗性達門檻則免疫）
+    if (cs.hazardTimerMs >= 1000) {
+      cs.hazardTimerMs -= 1000;
+      const hazard = calcLayerHazardDps(layer, derived);
+      if (hazard.active && hazard.dps > 0) {
+        state.player.hp = Math.max(0, state.player.hp - hazard.dps);
+        result.damageTaken += hazard.dps;
+        result.hazardDamageTaken += hazard.dps;
+        pushHitEffect({ target: 'player', kind: 'hazard', amount: hazard.dps });
+        result.events.push(`🔥 層界環境灼燒對你造成 ${hazard.dps} 點傷害`);
+        if (handlePlayerSurvivalCheck(derived)) break;
+      }
+    }
 
     if (cs.playerAttackTimerMs >= derived.attackSpeedMs) {
       cs.playerAttackTimerMs -= derived.attackSpeedMs;
@@ -324,10 +389,21 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
           const lostDef = gameData.items[itemId];
           result.events.push(`🎒 倉庫已滿，掉落的${lostDef?.name || itemId} ×${qty} 無法拾取！`);
         }
-        if (rewards.bossFirstDefeated) result.bossFirstDefeated = true;
+        if (rewards.bossFirstDefeated) {
+          result.bossFirstDefeated = true;
+          result.bossDefeatedId = monster.id;
+        }
         if (rewards.unlockedLayers.length > 0) {
           result.unlockedLayers.push(...rewards.unlockedLayers);
         }
+
+        const potRes = consumePotionCharges(state, 'combat', 1, gameData);
+        if (potRes.exhausted && potRes.itemId) {
+          result.potionExhausted = potRes.itemId;
+          const postDerived = derivePlayerStats(state, gameData);
+          if (state.player.hp > postDerived.maxHp) state.player.hp = postDerived.maxHp;
+        }
+
         pushHitEffect({
           target: 'monster',
           kind: 'kill',
@@ -341,6 +417,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         cs.respawnTimerMs = 0;
         cs.playerAttackTimerMs = 0;
         cs.monsterAttackTimerMs = 0;
+        cs.hazardTimerMs = 0;
         continue;
       }
     }
@@ -365,31 +442,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         result.events.push(`💨 你成功迴避了${monster.name}的攻擊`);
       }
 
-      if (state.player.hp <= 0) {
-        result.playerDied = true;
-        result.events.push(`生命耗盡，緊急撤回營地休整！`);
-        state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
-        stopAction(state);
-        break;
-      }
-
-      const eatRes = tryAutoEat(state, derived, gameData);
-      result.foodConsumed += eatRes.foodConsumed;
-      if (eatRes.foodConsumed > 0) {
-        pushHitEffect({ target: 'player', kind: 'heal', amount: Math.round(eatRes.hpHealed) });
-        result.events.push(`自動進食回復了 ${eatRes.hpHealed} 點生命`);
-      } else if (
-        state.settings?.autoRetreatOnLowFood &&
-        state.player.hp <= derived.maxHp * (state.player.foodSlot.autoEatThreshold ?? 0.4)
-      ) {
-        const foodId = state.player.foodSlot.itemId;
-        if (!foodId || getItemCount(state, foodId) === 0) {
-          result.retreated = true;
-          result.events.push(`口糧不足且生命低於安全線，已自動撤退！`);
-          stopAction(state);
-          break;
-        }
-      }
+      if (handlePlayerSurvivalCheck(derived)) break;
     }
   }
 

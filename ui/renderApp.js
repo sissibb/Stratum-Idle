@@ -8,14 +8,15 @@ import {
   calcRecipeMetrics,
   canRunSkillRecipe,
   getActiveQueueItem,
+  getMasteryPoolBonuses,
+  getActivePotionDef,
   xpForNextLevel,
   masteryXpForNextLevel,
 } from '../engine/actionRunner.js';
 import { estimateCombatMetrics } from '../engine/combatEngine.js';
 import {
-  calcHitDamage,
-  calcMitigatedDamage,
-  calcEffectiveHitChance,
+  calcLayerHazardDps,
+  MASTERY_POOL_MILESTONES,
   RESIST_TYPES,
 } from '../engine/formulas.js';
 import {
@@ -31,32 +32,37 @@ import {
   formatSeconds,
   formatPct,
   formatEquipStats,
+  formatPotionEffects,
   computeEquipDiff,
   escapeHtml,
 } from './formatters.js';
 
-const LIFE_SKILLS = ['mining', 'foraging', 'smithing', 'cooking'];
+const LIFE_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy'];
 const QUEUE_QUICK_COUNTS = [10, 50, 100, 200];
 
 /**
- * 渲染角色詳細屬性面板（攻擊、命中、暴擊、防禦減傷、迴避、四系屬性抵抗）
+ * 渲染角色詳細屬性面板（攻擊、命中、暴擊、防禦減傷、迴避、四系屬性抵抗，含秘藥加成）
  */
 function renderDetailedStatsPanel(state, derivedStats, gameData) {
   const b = derivedStats.breakdown;
   const autoEatPct = state.player.foodSlot?.autoEatThreshold ?? 0.4;
   const autoEatHp = Math.floor(derivedStats.maxHp * autoEatPct);
   const layer2HeatReq = gameData.layers?.layer_2?.hazard?.requirement ?? 25;
+  const layer3ShockReq = gameData.layers?.layer_3?.hazard?.requirement ?? 30;
+  const activePot = getActivePotionDef(state, gameData);
 
   const resistRowsHtml = RESIST_TYPES.map((type) => {
     const meta = RESIST_META[type];
     const val = derivedStats.hazardResist[type] || 0;
     const dmgReduce = Math.min(75, val);
-    const barTarget = type === 'heat' ? layer2HeatReq : 50;
+    const barTarget = type === 'heat' ? layer2HeatReq : type === 'shock' ? layer3ShockReq : 50;
     const barPct = Math.min(100, (val / barTarget) * 100);
     const extraLabel =
       type === 'heat'
         ? `第2層門檻 ${val}/${layer2HeatReq}`
-        : `減傷 ${dmgReduce}%`;
+        : type === 'shock'
+          ? `第3層門檻 ${val}/${layer3ShockReq}`
+          : `減傷 ${dmgReduce}%`;
 
     return `
       <div class="resist-item" title="${escapeHtml(meta.note)}">
@@ -71,18 +77,22 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
     `;
   }).join('');
 
+  const potSuffix = (v) => (v ? ` + 🧪${v}` : '');
+
   return `
     <section class="card detailed-stats-panel">
       <div class="card-head">
         <div class="card-title">📊 角色詳細戰鬥面板</div>
-        <span class="muted small-text">即時推導（基礎等級 ＋ 裝備加成）</span>
+        <span class="muted small-text">
+          即時推導（基礎 ＋ 裝備${activePot ? ` ＋ 🧪 ${escapeHtml(activePot.name)}` : ''}）
+        </span>
       </div>
       <div class="stats-columns">
         <div class="stats-col">
           <div class="stats-col-title">進攻屬性</div>
           <div class="stat-row">
             <span>攻擊力</span>
-            <strong>${derivedStats.attack} <span class="muted small-text">(${b.baseAttack} + ${b.gearAttack})</span></strong>
+            <strong>${derivedStats.attack} <span class="muted small-text">(${b.baseAttack} + ${b.gearAttack}${potSuffix(b.potionAttack)})</span></strong>
           </div>
           <div class="stat-row">
             <span>攻擊速度</span>
@@ -90,7 +100,7 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
           </div>
           <div class="stat-row">
             <span>命中率</span>
-            <strong>${formatPct(derivedStats.accuracy)} <span class="muted small-text">(${formatPct(b.baseAccuracy)} ${formatPct(b.gearAccuracy, true)})</span></strong>
+            <strong>${formatPct(derivedStats.accuracy)} <span class="muted small-text">(${formatPct(b.baseAccuracy)} ${formatPct(b.gearAccuracy + (b.potionAccuracy || 0), true)})</span></strong>
           </div>
           <div class="stat-row">
             <span>暴擊率 ／ 倍率</span>
@@ -102,11 +112,11 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
           <div class="stats-col-title">防禦與生存</div>
           <div class="stat-row">
             <span>最大生命</span>
-            <strong>${derivedStats.maxHp} <span class="muted small-text">(${b.baseMaxHp} + ${b.gearMaxHp})</span></strong>
+            <strong>${derivedStats.maxHp} <span class="muted small-text">(${b.baseMaxHp} + ${b.gearMaxHp}${potSuffix(b.potionMaxHp)})</span></strong>
           </div>
           <div class="stat-row">
             <span>防禦力</span>
-            <strong>${derivedStats.defense} <span class="muted small-text">(${b.baseDefense} + ${b.gearDefense})</span></strong>
+            <strong>${derivedStats.defense} <span class="muted small-text">(${b.baseDefense} + ${b.gearDefense}${potSuffix(b.potionDefense)})</span></strong>
           </div>
           <div class="stat-row">
             <span>防禦格擋減傷</span>
@@ -114,7 +124,7 @@ function renderDetailedStatsPanel(state, derivedStats, gameData) {
           </div>
           <div class="stat-row">
             <span>迴避率</span>
-            <strong>${formatPct(derivedStats.evasion)} <span class="muted small-text">(${formatPct(b.baseEvasion)} ${formatPct(b.gearEvasion, true)})</span></strong>
+            <strong>${formatPct(derivedStats.evasion)} <span class="muted small-text">(${formatPct(b.baseEvasion)} ${formatPct(b.gearEvasion + (b.potionEvasion || 0), true)})</span></strong>
           </div>
           <div class="stat-row">
             <span>自動進食安全線</span>
@@ -273,6 +283,9 @@ export function mountApp(rootEl, store) {
         if (eff.kind === 'damage') {
           spawnFloatPop(sel, `-${eff.amount}`, 'player-dmg');
           triggerElementFx(sel, 'fx-hit-shake', 260);
+        } else if (eff.kind === 'hazard') {
+          spawnFloatPop(sel, `🔥 -${eff.amount}`, 'hazard', -10);
+          triggerElementFx(sel, 'fx-hit-shake', 220);
         } else if (eff.kind === 'dodge') {
           spawnFloatPop(sel, `💨 迴避!`, 'dodge-good');
         } else if (eff.kind === 'heal') {
@@ -301,6 +314,12 @@ export function mountApp(rootEl, store) {
       store.startSkill(btn.dataset.skillId, btn.dataset.recipeId);
     } else if (action === 'stop-action') {
       store.stopAction();
+    } else if (action === 'spend-mastery') {
+      forceMainRender = true;
+      store.spendMasteryPool(btn.dataset.skillId, btn.dataset.recipeId);
+    } else if (action === 'set-potion') {
+      forceMainRender = true;
+      store.setPotionSlot(btn.dataset.itemId || null);
     } else if (action === 'queue-quick-add') {
       const mode = btn.dataset.mode || 'count';
       const targetCount = mode === 'count' ? Number(btn.dataset.count || 10) : null;
@@ -411,6 +430,9 @@ export function mountApp(rootEl, store) {
     if (target.matches('[data-bind="food-select"]')) {
       forceMainRender = true;
       store.setFoodSlot(target.value || null);
+    } else if (target.matches('[data-bind="potion-select"]')) {
+      forceMainRender = true;
+      store.setPotionSlot(target.value || null);
     } else if (target.matches('[data-bind="auto-eat-range"]')) {
       forceMainRender = true;
       store.setAutoEatThreshold(Number(target.value) / 100);
@@ -479,7 +501,7 @@ export function mountApp(rootEl, store) {
     if (state.activeAction.type === 'skill') {
       const recipe = gameData.recipes[state.activeAction.recipeId];
       if (recipe) {
-        const dur = getRecipeActionTimeMs(state, recipe);
+        const dur = getRecipeActionTimeMs(state, recipe, gameData);
         activityTitle = `${SKILL_META[recipe.skillId].icon} ${recipe.name}`;
         activityPct = Math.min(100, (state.activeAction.progressMs / dur) * 100);
         recipePct = activityPct;
@@ -500,7 +522,7 @@ export function mountApp(rootEl, store) {
             activitySub = `📋 佇列 ${qIdx + 1}/${qItems.length} ｜ 已完成 ${activeQ.completedCount} (${modeTag})${nextName ? ` → ${nextName}` : ''}`;
           }
         } else {
-          const metrics = calcRecipeMetrics(state, recipe);
+          const metrics = calcRecipeMetrics(state, recipe, gameData);
           activitySub = `⚡ ${Math.round(metrics.actionsPerHour).toLocaleString()} 次/hr ｜ +${Math.round(metrics.xpPerHour).toLocaleString()} XP/hr`;
         }
       }
@@ -581,12 +603,17 @@ export function mountApp(rootEl, store) {
   }
 
   function renderTopBar(snap) {
-    const { state } = snap;
+    const { state, gameData } = snap;
     const usedSlots = getUsedInventorySlots(state);
     const m = computeLiveMetrics(snap);
     const inRespawn = Boolean(state.activeAction.combatState?.inRespawn);
     const queueItems = state.actionQueue?.items || [];
     const activeQ = getActiveQueueItem(state);
+    const potSlot = state.player.potionSlot || { itemId: null, remainingCharges: 0 };
+    const potDef = potSlot.itemId ? gameData.items[potSlot.itemId] : null;
+    const potStock = potSlot.itemId ? getItemCount(state, potSlot.itemId) : 0;
+    const potActive = Boolean(potDef && (potSlot.remainingCharges > 0 || potStock > 0));
+
     const sig = [
       state.activeAction.type,
       state.activeAction.recipeId,
@@ -601,15 +628,26 @@ export function mountApp(rootEl, store) {
       state.actionQueue?.loop || false,
       activeQ?.completedCount || 0,
       activeQ?.targetCount || 0,
+      potSlot.itemId || '',
+      potSlot.remainingCharges || 0,
+      potStock,
     ].join('|');
 
     if (sig === lastTopSig) return;
     lastTopSig = sig;
 
+    const potionPillHtml = potDef
+      ? `
+        <button class="stat-pill potion-pill ${potActive ? 'pill-active' : 'pill-warn'}" data-action="switch-tab" data-tab="alchemy" title="${escapeHtml(potDef.name)}：${escapeHtml(formatPotionEffects(potDef.consumable?.potion))}">
+          🧪 ${escapeHtml(potDef.name)} (${potSlot.remainingCharges}${potStock > 0 ? `+${potStock}瓶` : ''})
+        </button>
+      `
+      : '';
+
     topBarEl.innerHTML = `
       <div class="brand">
         <span class="brand-title">層界拾荒錄</span>
-        <span class="brand-tag">Stratum Idle V0.1</span>
+        <span class="brand-tag">Stratum Idle V0.2</span>
       </div>
 
       <div class="top-activity" data-fx-anchor="top-activity">
@@ -634,6 +672,7 @@ export function mountApp(rootEl, store) {
         <button class="stat-pill queue-pill ${activeQ ? 'pill-active' : ''}" data-action="switch-tab" data-tab="queue" title="管理生活技能動作佇列">
           📋 佇列 ${queueItems.length}${state.actionQueue?.loop ? ' 🔁' : ''}
         </button>
+        ${potionPillHtml}
         <div class="stat-pill hp-pill" title="玩家目前生命值">
           <span data-live="top-hp-text">❤️ ${m.hpCur} / ${m.hpMax}</span>
           <div class="mini-bar"><div class="mini-bar-fill fill-hp" data-live="top-hp-fill" style="width:${m.hpPct.toFixed(1)}%"></div></div>
@@ -652,6 +691,7 @@ export function mountApp(rootEl, store) {
     const { state, uiState } = snap;
     const usedSlots = getUsedInventorySlots(state);
     const layer2Unlocked = state.progression.unlockedLayers.includes('layer_2');
+    const layer3Unlocked = state.progression.unlockedLayers.includes('layer_3');
     const skillLvs = [...LIFE_SKILLS, 'combat'].map((id) => state.skills[id].level).join(',');
     const queueCount = state.actionQueue?.items?.length || 0;
     const queueRunning = Boolean(getActiveQueueItem(state));
@@ -664,6 +704,7 @@ export function mountApp(rootEl, store) {
       usedSlots,
       state.inventory.capacity,
       layer2Unlocked,
+      layer3Unlocked,
       queueCount,
       queueRunning,
       queueLoop,
@@ -672,11 +713,12 @@ export function mountApp(rootEl, store) {
     if (sig === lastSidebarSig) return;
     lastSidebarSig = sig;
 
-    const navItem = (id, icon, label, sub, isActiveAction) => `
-      <button class="nav-item ${uiState.activeTab === id ? 'active' : ''}" data-action="switch-tab" data-tab="${id}">
+    const navItem = (id, icon, label, shortLabel, sub, isActiveAction, extraClass = '') => `
+      <button class="nav-item ${extraClass} ${uiState.activeTab === id ? 'active' : ''}" data-action="switch-tab" data-tab="${id}">
         <span class="nav-left">
           <span class="nav-icon">${icon}</span>
-          <span class="nav-label">${label}</span>
+          <span class="nav-label nav-label-full">${label}</span>
+          <span class="nav-label nav-label-short">${shortLabel}</span>
         </span>
         <span class="nav-right">
           ${isActiveAction ? '<span class="pulse-dot" title="進行中"></span>' : ''}
@@ -692,9 +734,17 @@ export function mountApp(rootEl, store) {
           const meta = SKILL_META[skillId];
           const lv = state.skills[skillId].level;
           const active = state.activeAction.type === 'skill' && state.activeAction.skillId === skillId;
-          return navItem(skillId, meta.icon, meta.name, `Lv.${lv}`, active);
+          return navItem(skillId, meta.icon, meta.name, meta.shortName || meta.name, `Lv.${lv}`, active);
         }).join('')}
-        ${navItem('queue', '📋', '動作佇列', `${queueCount} 項${queueLoop ? ' 🔁' : ''}`, queueRunning)}
+        ${navItem(
+          'queue',
+          '📋',
+          '動作佇列',
+          '佇列',
+          `${queueCount}${queueLoop ? '🔁' : ''}`,
+          queueRunning,
+          'nav-item-queue'
+        )}
       </div>
 
       <div class="nav-group">
@@ -703,27 +753,44 @@ export function mountApp(rootEl, store) {
           'combat',
           SKILL_META.combat.icon,
           SKILL_META.combat.name,
+          SKILL_META.combat.shortName || SKILL_META.combat.name,
           `Lv.${state.skills.combat.level}`,
           state.activeAction.type === 'combat'
         )}
         <div class="layer-status-box">
           <div class="layer-chip unlocked">第 1 層：淺層苔林 ✓</div>
           <div class="layer-chip ${layer2Unlocked ? 'unlocked' : 'locked'}">
-            第 2 層：硫磺熔洞 ${layer2Unlocked ? '🔓 已解鎖標記' : '🔒 擊敗苔甲巨蟹'}
+            第 2 層：硫磺熔洞 ${layer2Unlocked ? '🔓 已開放探勘' : '🔒 擊敗苔甲巨蟹'}
+          </div>
+          <div class="layer-chip ${layer3Unlocked ? 'unlocked' : 'locked'}">
+            第 3 層：齒輪廢都 ${layer3Unlocked ? '🔓 已解鎖標記' : '🔒 擊敗炎核巨像'}
           </div>
         </div>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">營地管理</div>
-        ${navItem('inventory', '🎒', '倉庫與裝備', `${usedSlots}/${state.inventory.capacity}`, false)}
+        ${navItem('inventory', '🎒', '倉庫與裝備', '倉庫', `${usedSlots}/${state.inventory.capacity}`, false)}
       </div>
     `;
   }
 
   function renderCompactQueueStrip(state, gameData) {
     const items = state.actionQueue?.items || [];
-    if (items.length === 0) return '';
+    if (items.length === 0) {
+      return `
+        <div class="queue-strip queue-strip-empty">
+          <div class="queue-strip-chain">
+            <span class="queue-strip-title">📋 動作佇列（空）</span>
+            <span class="muted small-text">點卡片 +10 / +100 快速排程，或直接開啟佇列編排</span>
+          </div>
+          <div class="queue-strip-actions">
+            <button class="btn btn-xs btn-primary" data-action="switch-tab" data-tab="queue">開啟佇列</button>
+          </div>
+        </div>
+      `;
+    }
+
     const activeQ = getActiveQueueItem(state);
 
     const chips = items
@@ -765,6 +832,20 @@ export function mountApp(rootEl, store) {
     const nextXp = xpForNextLevel(skill.level);
     const xpPct = Math.min(100, (skill.xp / nextXp) * 100);
     const activeQ = getActiveQueueItem(state);
+    const poolBonuses = getMasteryPoolBonuses(state, skillId, gameData);
+    const poolPct = Math.min(100, Number((poolBonuses.ratio * 100).toFixed(1)));
+    const poolAvailable = Math.floor(skill.masteryPoolXp || 0);
+
+    const skillPotions = Object.values(gameData.items).filter(
+      (it) =>
+        it.category === 'consumable' &&
+        it.subCategory === 'potion' &&
+        (it.consumable?.potion?.scope === 'skill' || it.consumable?.potion?.scope === 'all')
+    );
+    const equippedPotId = state.player.potionSlot?.itemId || '';
+    const equippedPotDef = equippedPotId ? gameData.items[equippedPotId] : null;
+    const equippedPotCharges = state.player.potionSlot?.remainingCharges || 0;
+    const equippedPotStock = equippedPotId ? getItemCount(state, equippedPotId) : 0;
 
     const recipes = getRecipesForSkill(gameData, skillId);
 
@@ -772,16 +853,20 @@ export function mountApp(rootEl, store) {
       .map((recipe) => {
         const isCurrent = state.activeAction.type === 'skill' && state.activeAction.recipeId === recipe.id;
         const isCurrentViaQueue = isCurrent && activeQ?.recipeId === recipe.id;
-        const unlocked = skill.level >= recipe.reqLevel;
+        const layerUnlocked = state.progression.unlockedLayers.includes(recipe.layerId);
+        const levelUnlocked = skill.level >= recipe.reqLevel;
+        const unlocked = layerUnlocked && levelUnlocked;
         const hasInputs = hasRecipeInputs(state, recipe);
         const canFit = canFitRecipeOutputs(state, recipe, gameData);
-        const metrics = calcRecipeMetrics(state, recipe);
+        const metrics = calcRecipeMetrics(state, recipe, gameData);
         const actionTimeMs = metrics.actionTimeMs;
         const progressPct = isCurrent ? Math.min(100, (state.activeAction.progressMs / actionTimeMs) * 100) : 0;
 
         const mastery = skill.mastery[recipe.id] || { level: 1, xp: 0 };
         const mNext = masteryXpForNextLevel(mastery.level);
         const mPct = Math.min(100, (mastery.xp / mNext) * 100);
+        const needPool = Math.max(1, mNext - mastery.xp);
+        const canSpendPool = mastery.level < 99 && poolAvailable >= needPool;
 
         const inputsHtml =
           recipe.inputs.length === 0
@@ -803,10 +888,14 @@ export function mountApp(rootEl, store) {
           })
           .join('');
 
-        const equipPreview =
-          recipe.outputs.length === 1 && gameData.items[recipe.outputs[0].itemId]?.equipment
-            ? `<div class="muted small-text">屬性：${escapeHtml(formatEquipStats(gameData.items[recipe.outputs[0].itemId].equipment))}</div>`
-            : '';
+        const singleOutItem = recipe.outputs.length === 1 ? gameData.items[recipe.outputs[0].itemId] : null;
+        const equipPreview = singleOutItem?.equipment
+          ? `<div class="muted small-text">屬性：${escapeHtml(formatEquipStats(singleOutItem.equipment))}</div>`
+          : singleOutItem?.consumable?.potion
+            ? `<div class="muted small-text">藥效：${escapeHtml(formatPotionEffects(singleOutItem.consumable.potion))}</div>`
+            : singleOutItem?.consumable?.healAmount
+              ? `<div class="muted small-text">回復：+${singleOutItem.consumable.healAmount} HP</div>`
+              : '';
 
         const metricsLines = [
           `<span>⚡ <strong>${Math.round(metrics.actionsPerHour).toLocaleString()}</strong> 次/hr ｜ +<strong>${Math.round(metrics.xpPerHour).toLocaleString()}</strong> XP/hr</span>`,
@@ -823,6 +912,11 @@ export function mountApp(rootEl, store) {
           );
         }
 
+        const layerBadge =
+          recipe.layerId === 'layer_2'
+            ? `<span class="badge layer-tag ${layerUnlocked ? '' : 'badge-warn'}">第 2 層</span>`
+            : '';
+
         const queueBadge = isCurrentViaQueue
           ? `<span class="badge badge-ok">📋 佇列 ${activeQ.mode === 'count' ? `${activeQ.completedCount}/${activeQ.targetCount}` : activeQ.mode === 'max' ? 'MAX' : '∞'}</span>`
           : '';
@@ -830,7 +924,9 @@ export function mountApp(rootEl, store) {
         let btnHtml = '';
         if (isCurrent) {
           btnHtml = `<button class="btn btn-danger btn-block" data-action="stop-action">停止動作</button>`;
-        } else if (!unlocked) {
+        } else if (!layerUnlocked) {
+          btnHtml = `<button class="btn btn-disabled btn-block" disabled>需解鎖第 2 層（擊敗苔甲巨蟹）</button>`;
+        } else if (!levelUnlocked) {
           btnHtml = `<button class="btn btn-disabled btn-block" disabled>需要 Lv.${recipe.reqLevel}</button>`;
         } else if (!hasInputs) {
           btnHtml = `<button class="btn btn-disabled btn-block" disabled>原料不足</button>`;
@@ -861,9 +957,10 @@ export function mountApp(rootEl, store) {
             <div class="card-head">
               <div>
                 <div class="card-title">${escapeHtml(recipe.name)}</div>
-                <div class="card-sub">需求 Lv.${recipe.reqLevel} ｜ 耗時 ${formatSeconds(actionTimeMs)} ｜ +${recipe.xp} XP</div>
+                <div class="card-sub">需求 Lv.${recipe.reqLevel} ｜ 耗時 ${formatSeconds(actionTimeMs)} ｜ +${Math.round(recipe.xp * poolBonuses.xpMultiplier)} XP</div>
               </div>
               <div class="badge-group">
+                ${layerBadge}
                 ${queueBadge}
                 <span class="badge">熟練 Lv.${mastery.level}</span>
               </div>
@@ -880,7 +977,14 @@ export function mountApp(rootEl, store) {
             </div>
 
             <div class="mastery-row">
-              <span class="muted">熟練度 ${mastery.xp}/${mNext}</span>
+              <div class="mastery-head-row">
+                <span class="muted">熟練度 ${mastery.xp}/${mNext}</span>
+                ${
+                  mastery.level < 99
+                    ? `<button class="btn btn-xxs ${canSpendPool ? 'btn-primary' : 'btn-outline'}" data-action="spend-mastery" data-skill-id="${skillId}" data-recipe-id="${recipe.id}" ${canSpendPool ? '' : 'disabled'} title="消耗 ${needPool} 公共池經驗直接提升此配方熟練等級">★ 公共池升級 (${needPool} XP)</button>`
+                    : '<span class="badge badge-ok">MAX</span>'
+                }
+              </div>
               <div class="progress-track progress-xs">
                 <div class="progress-fill fill-mastery" style="width:${mPct.toFixed(1)}%"></div>
               </div>
@@ -897,6 +1001,11 @@ export function mountApp(rootEl, store) {
       })
       .join('');
 
+    const milestonesHtml = MASTERY_POOL_MILESTONES.map((ms) => {
+      const lit = poolBonuses.ratio >= ms.threshold;
+      return `<span class="milestone-chip ${lit ? 'milestone-active' : ''}" title="${escapeHtml(ms.desc)}">${lit ? '✓ ' : ''}${ms.label} ${escapeHtml(ms.desc)}</span>`;
+    }).join('');
+
     return `
       <section class="panel-header">
         <div>
@@ -906,14 +1015,58 @@ export function mountApp(rootEl, store) {
         <div class="skill-xp-box">
           <div class="xp-meta">
             <span>經驗值 ${skill.xp.toLocaleString()} / ${nextXp.toLocaleString()}</span>
-            <span>熟練公共池：${Math.floor(skill.masteryPoolXp || 0).toLocaleString()} XP</span>
+            <span>公共池 ${poolPct}%</span>
           </div>
           <div class="progress-track progress-md">
             <div class="progress-fill fill-xp" style="width:${xpPct.toFixed(1)}%"></div>
           </div>
         </div>
       </section>
+
       ${renderCompactQueueStrip(state, gameData)}
+
+      <div class="skill-v02-bar">
+        <div class="card mastery-pool-card">
+          <div class="mastery-pool-head">
+            <strong>✨ 熟練公共池</strong>
+            <span class="small-text muted">${poolAvailable.toLocaleString()} / ${poolBonuses.cap.toLocaleString()} XP (${poolPct}%)</span>
+          </div>
+          <div class="progress-track progress-sm">
+            <div class="progress-fill fill-mastery" style="width:${poolPct.toFixed(1)}%"></div>
+          </div>
+          <div class="milestone-chips">${milestonesHtml}</div>
+        </div>
+
+        <div class="card potion-bar">
+          <div class="mastery-pool-head">
+            <strong>🧪 技能秘藥槽</strong>
+            <span class="small-text muted">${
+              equippedPotDef
+                ? `剩 ${equippedPotCharges} 次｜庫存 ${equippedPotStock} 瓶`
+                : '未裝備'
+            }</span>
+          </div>
+          <select class="queue-select" data-bind="potion-select">
+            <option value="">（不使用秘藥）</option>
+            ${skillPotions
+              .map((p) => {
+                const qty = getItemCount(state, p.id);
+                return `<option value="${p.id}" ${equippedPotId === p.id ? 'selected' : ''}>${escapeHtml(p.name)} [庫存 ${qty} 瓶]</option>`;
+              })
+              .join('')}
+          </select>
+          <div class="small-text muted">
+            ${
+              equippedPotDef && (equippedPotDef.consumable?.potion?.scope === 'skill' || equippedPotDef.consumable?.potion?.scope === 'all')
+                ? escapeHtml(formatPotionEffects(equippedPotDef.consumable.potion))
+                : equippedPotDef
+                  ? `目前已裝備戰鬥秘藥「${escapeHtml(equippedPotDef.name)}」（生活技能不消耗）`
+                  : '可於「秘藥鍊金」調製疾行秘藥或炎核秘藥加速掛機。'
+            }
+          </div>
+        </div>
+      </div>
+
       <div class="card-grid">${cardsHtml}</div>
     `;
   }
@@ -930,7 +1083,7 @@ export function mountApp(rootEl, store) {
     for (const item of queue.items) {
       const recipe = gameData.recipes[item.recipeId];
       if (!recipe) continue;
-      const dur = getRecipeActionTimeMs(state, recipe);
+      const dur = getRecipeActionTimeMs(state, recipe, gameData);
       if (item.mode === 'count') {
         const rem = Math.max(0, item.targetCount - item.completedCount);
         totalFiniteMs += rem * dur;
@@ -941,7 +1094,7 @@ export function mountApp(rootEl, store) {
 
     const estDraftTime =
       selectedDraftRecipe && queueDraft.mode === 'count'
-        ? formatCompactDurationMs(getRecipeActionTimeMs(state, selectedDraftRecipe) * queueDraft.targetCount)
+        ? formatCompactDurationMs(getRecipeActionTimeMs(state, selectedDraftRecipe, gameData) * queueDraft.targetCount)
         : null;
 
     const listHtml =
@@ -958,7 +1111,7 @@ export function mountApp(rootEl, store) {
               const meta = SKILL_META[item.skillId] || { icon: '•', name: item.skillId };
               const isRunning = activeQ?.id === item.id;
               const check = canRunSkillRecipe(state, item.skillId, item.recipeId, gameData);
-              const dur = recipe ? getRecipeActionTimeMs(state, recipe) : 3000;
+              const dur = recipe ? getRecipeActionTimeMs(state, recipe, gameData) : 3000;
               const barPct = isRunning
                 ? Math.min(100, (state.activeAction.progressMs / dur) * 100)
                 : item.mode === 'count' && item.targetCount > 0
@@ -982,7 +1135,7 @@ export function mountApp(rootEl, store) {
                 const remMs = remCount * dur;
                 progressSummary = `進度 <strong>${item.completedCount.toLocaleString()} / ${item.targetCount.toLocaleString()}</strong> ｜ 預估剩餘 <strong>${formatCompactDurationMs(remMs)}</strong>`;
               } else if (item.mode === 'max') {
-                const m = recipe ? calcRecipeMetrics(state, recipe) : null;
+                const m = recipe ? calcRecipeMetrics(state, recipe, gameData) : null;
                 progressSummary = `已完成 <strong>${item.completedCount.toLocaleString()}</strong> 次 ｜ 模式：耗盡原料${m && m.inputLimit !== null ? `（目前原料可做 ${m.inputLimit} 次）` : ''}`;
               } else {
                 progressSummary = `已完成 <strong>${item.completedCount.toLocaleString()}</strong> 次 ｜ 模式：無限循環直到停機或滿倉`;
@@ -1040,7 +1193,7 @@ export function mountApp(rootEl, store) {
       <section class="panel-header">
         <div>
           <h2>📋 動作佇列 <span class="lv-badge">${queue.items.length} / 20 項</span></h2>
-          <p class="muted">串聯生活技能排程（例：採礦 ×100 → 伐木 ×50 → 鍛造 MAX）；支援離線連續結算，遇原料不足或滿倉自動略過至下一項。</p>
+          <p class="muted">串聯生活技能排程（例：採礦 ×100 → 伐木 ×50 → 鍊金 MAX）；支援離線連續結算，遇原料不足或滿倉自動略過至下一項。</p>
         </div>
         <div class="queue-header-actions">
           ${
@@ -1079,7 +1232,7 @@ export function mountApp(rootEl, store) {
               ${draftRecipes
                 .map(
                   (r) =>
-                    `<option value="${r.id}" ${queueDraft.recipeId === r.id ? 'selected' : ''}>${escapeHtml(r.name)} (Lv.${r.reqLevel})</option>`
+                    `<option value="${r.id}" ${queueDraft.recipeId === r.id ? 'selected' : ''}>${escapeHtml(r.name)} (Lv.${r.reqLevel}${r.layerId === 'layer_2' ? '・第2層' : ''})</option>`
                 )
                 .join('')}
             </select>
@@ -1150,10 +1303,25 @@ export function mountApp(rootEl, store) {
     const autoEatPct = Math.round(autoEatRatio * 100);
     const autoEatHp = Math.floor(derivedStats.maxHp * autoEatRatio);
 
+    const combatPotions = Object.values(gameData.items).filter(
+      (it) =>
+        it.category === 'consumable' &&
+        it.subCategory === 'potion' &&
+        (it.consumable?.potion?.scope === 'combat' || it.consumable?.potion?.scope === 'all')
+    );
+    const selectedPotId = state.player.potionSlot?.itemId || '';
+    const selectedPotDef = selectedPotId ? gameData.items[selectedPotId] : null;
+    const selectedPotCharges = state.player.potionSlot?.remainingCharges || 0;
+    const selectedPotStock = selectedPotId ? getItemCount(state, selectedPotId) : 0;
+
     const layer1 = gameData.layers.layer_1;
     const layer2 = gameData.layers.layer_2;
+    const layer3 = gameData.layers.layer_3;
     const layer2Unlocked = state.progression.unlockedLayers.includes('layer_2');
-    const monsterIds = [...layer1.monsterIds, layer1.bossId].filter(Boolean);
+    const layer3Unlocked = state.progression.unlockedLayers.includes('layer_3');
+    const layer1Monsters = [...layer1.monsterIds, layer1.bossId].filter(Boolean);
+    const layer2Monsters = [...(layer2?.monsterIds || []), layer2?.bossId].filter(Boolean);
+    const layer2Hazard = calcLayerHazardDps(layer2, derivedStats);
 
     const safetyBadgeHtml = (metrics) => {
       if (metrics.safetyLevel === 'danger') {
@@ -1178,7 +1346,7 @@ export function mountApp(rootEl, store) {
     let monsterArenaHtml = `
       <div class="arena-empty">
         <p>目前未處於戰鬥中。</p>
-        <p class="muted">選擇下方第 1 層魔物或守門首領開始掛機討伐。</p>
+        <p class="muted">選擇下方第 1 層或第 2 層魔物／守門首領開始掛機討伐。</p>
         ${
           state.player.hp < derivedStats.maxHp
             ? `<button class="btn btn-primary" data-action="rest-camp">在營地回滿生命</button>`
@@ -1189,7 +1357,15 @@ export function mountApp(rootEl, store) {
 
     if (activeMon && cs) {
       const dmgTypeMeta = DAMAGE_TYPE_META[activeMon.damageType || 'physical'] || DAMAGE_TYPE_META.physical;
-      const monMetrics = estimateCombatMetrics(derivedStats, activeMon, selectedFoodDef, selectedFoodQty, autoEatRatio);
+      const monLayer = gameData.layers[activeMon.layerId];
+      const monMetrics = estimateCombatMetrics(
+        derivedStats,
+        activeMon,
+        selectedFoodDef,
+        selectedFoodQty,
+        autoEatRatio,
+        monLayer
+      );
       const monMaxHit = monMetrics.monMaxHit;
       const playerHitPct = monMetrics.playerHitChance;
       const monHitPct = monMetrics.monHitChance;
@@ -1216,6 +1392,11 @@ export function mountApp(rootEl, store) {
             <span class="${dangerWarn ? 'text-danger' : ''}">對你實傷 ${monMaxHit}</span>
             <span>預估 ${Math.round(monMetrics.killsPerHour)} 隻/hr</span>
           </div>
+          ${
+            monMetrics.hazard?.active
+              ? `<div class="hazard-inline-warn">🔥 環境灼燒：-${monMetrics.hazard.dps} HP/秒（高溫抗性 ${monMetrics.hazard.resist}/${monMetrics.hazard.requirement}）</div>`
+              : ''
+          }
           <div class="combat-rate-strip">
             <span>📈 +${Math.round(monMetrics.xpPerHour).toLocaleString()} XP/hr ｜ +${Math.round(monMetrics.goldPerHour).toLocaleString()} 金/hr</span>
             <span>${sustainText(monMetrics)}</span>
@@ -1225,74 +1406,143 @@ export function mountApp(rootEl, store) {
       `;
     }
 
-    const monsterCardsHtml = monsterIds
-      .map((monId) => {
-        const mon = gameData.monsters[monId];
-        const isFighting = activeMon?.id === mon.id;
-        const defeated = state.progression.defeatedBosses.includes(mon.id);
-        const dmgTypeMeta = DAMAGE_TYPE_META[mon.damageType || 'physical'] || DAMAGE_TYPE_META.physical;
-        const monMetrics = estimateCombatMetrics(derivedStats, mon, selectedFoodDef, selectedFoodQty, autoEatRatio);
-        const estPlayerDmg = monMetrics.basePlayerDmg;
-        const estMonDmg = monMetrics.monMaxHit;
-        const playerHitPct = monMetrics.playerHitChance;
-        const monHitPct = monMetrics.monHitChance;
-        const dropsText = mon.drops
-          .map((d) => `${gameData.items[d.itemId].name} (${Math.round(d.chance * 100)}%)`)
-          .join('、');
+    const renderMonsterCard = (monId) => {
+      const mon = gameData.monsters[monId];
+      if (!mon) return '';
+      const monLayer = gameData.layers[mon.layerId];
+      const isFighting = activeMon?.id === mon.id;
+      const defeated = state.progression.defeatedBosses.includes(mon.id);
+      const dmgTypeMeta = DAMAGE_TYPE_META[mon.damageType || 'physical'] || DAMAGE_TYPE_META.physical;
+      const monMetrics = estimateCombatMetrics(
+        derivedStats,
+        mon,
+        selectedFoodDef,
+        selectedFoodQty,
+        autoEatRatio,
+        monLayer
+      );
+      const estPlayerDmg = monMetrics.basePlayerDmg;
+      const estMonDmg = monMetrics.monMaxHit;
+      const playerHitPct = monMetrics.playerHitChance;
+      const monHitPct = monMetrics.monHitChance;
+      const dropsText = mon.drops
+        .map((d) => `${gameData.items[d.itemId].name} (${Math.round(d.chance * 100)}%)`)
+        .join('、');
 
-        return `
-          <div class="card monster-card ${mon.isBoss ? 'card-boss' : ''} ${isFighting ? 'card-active' : ''}">
-            <div class="card-head">
-              <div>
-                <div class="card-title">${mon.isBoss ? '👑 ' : ''}${escapeHtml(mon.name)} <span class="badge">${dmgTypeMeta.icon} ${dmgTypeMeta.name}</span></div>
-                <div class="card-sub card-sub-stats">
-                  <span>HP ${mon.stats.maxHp}</span>
-                  <span>攻 ${mon.stats.attack}</span>
-                  <span>防 ${mon.stats.defense}</span>
-                  <span>迴避 ${formatPct(mon.stats.evasion || 0)}</span>
-                </div>
-              </div>
-              <div class="badge-group">
-                ${safetyBadgeHtml(monMetrics)}
-                ${
-                  mon.isBoss
-                    ? `<span class="badge ${defeated ? 'badge-ok' : 'badge-boss'}">${defeated ? '已擊敗 ✓' : '守門首領'}</span>`
-                    : `<span class="badge">+${mon.combatXp} XP</span>`
-                }
+      return `
+        <div class="card monster-card ${mon.isBoss ? 'card-boss' : ''} ${isFighting ? 'card-active' : ''}">
+          <div class="card-head">
+            <div>
+              <div class="card-title">${mon.isBoss ? '👑 ' : ''}${escapeHtml(mon.name)} <span class="badge">${dmgTypeMeta.icon} ${dmgTypeMeta.name}</span></div>
+              <div class="card-sub card-sub-stats">
+                <span>HP ${mon.stats.maxHp}</span>
+                <span>攻 ${mon.stats.attack}</span>
+                <span>防 ${mon.stats.defense}</span>
+                <span>迴避 ${formatPct(mon.stats.evasion || 0)}</span>
               </div>
             </div>
-            <div class="combat-preview">
-              <span>對其傷害 <strong>${estPlayerDmg}</strong>（命中 ${formatPct(playerHitPct)}）</span>
-              <span>承傷 <strong class="${estMonDmg >= autoEatHp ? 'text-danger' : ''}">${estMonDmg}</strong>（敵命中 ${formatPct(monHitPct)}）</span>
-              <span>金幣 ${mon.goldRange[0]}~${mon.goldRange[1]}</span>
-            </div>
-            <div class="recipe-metrics">
-              <span>⚡ 預估 <strong>${formatSeconds(monMetrics.avgKillTimeMs)}</strong>/隻（~${Math.round(monMetrics.killsPerHour)} 隻/hr ｜ +${Math.round(monMetrics.xpPerHour).toLocaleString()} XP/hr）</span>
-              <span>${sustainText(monMetrics)}</span>
-            </div>
-            <div class="muted small-text">掉落：${escapeHtml(dropsText)}</div>
-            <div class="card-foot">
+            <div class="badge-group">
+              ${safetyBadgeHtml(monMetrics)}
               ${
-                isFighting
-                  ? `<button class="btn btn-danger btn-block" data-action="stop-action">停止討伐</button>`
-                  : `<button class="btn ${mon.isBoss ? 'btn-boss' : 'btn-primary'} btn-block" data-action="start-combat" data-monster-id="${mon.id}">開始討伐</button>`
+                mon.isBoss
+                  ? `<span class="badge ${defeated ? 'badge-ok' : 'badge-boss'}">${defeated ? '已擊敗 ✓' : '守門首領'}</span>`
+                  : `<span class="badge">+${mon.combatXp} XP</span>`
               }
             </div>
           </div>
-        `;
-      })
-      .join('');
+          <div class="combat-preview">
+            <span>對其傷害 <strong>${estPlayerDmg}</strong>（命中 ${formatPct(playerHitPct)}）</span>
+            <span>承傷 <strong class="${estMonDmg >= autoEatHp ? 'text-danger' : ''}">${estMonDmg}</strong>（敵命中 ${formatPct(monHitPct)}）</span>
+            <span>金幣 ${mon.goldRange[0]}~${mon.goldRange[1]}</span>
+          </div>
+          ${
+            monMetrics.hazard?.active
+              ? `<div class="hazard-inline-warn">🔥 環境灼燒：-${monMetrics.hazard.dps} HP/秒（抗性 ${monMetrics.hazard.resist}/${monMetrics.hazard.requirement}）</div>`
+              : ''
+          }
+          <div class="recipe-metrics">
+            <span>⚡ 預估 <strong>${formatSeconds(monMetrics.avgKillTimeMs)}</strong>/隻（~${Math.round(monMetrics.killsPerHour)} 隻/hr ｜ +${Math.round(monMetrics.xpPerHour).toLocaleString()} XP/hr）</span>
+            <span>${sustainText(monMetrics)}</span>
+          </div>
+          <div class="muted small-text">掉落：${escapeHtml(dropsText)}</div>
+          <div class="card-foot">
+            ${
+              isFighting
+                ? `<button class="btn btn-danger btn-block" data-action="stop-action">停止討伐</button>`
+                : `<button class="btn ${mon.isBoss ? 'btn-boss' : 'btn-primary'} btn-block" data-action="start-combat" data-monster-id="${mon.id}">開始討伐</button>`
+            }
+          </div>
+        </div>
+      `;
+    };
+
+    const layer1CardsHtml = layer1Monsters.map(renderMonsterCard).join('');
+    const layer2SectionHtml = layer2Unlocked
+      ? `
+        <h3 class="section-title">第 2 層：${escapeHtml(layer2.name)}</h3>
+        <div class="hazard-banner ${layer2Hazard.active ? 'hazard-active' : 'hazard-safe'}">
+          <div>
+            <strong>🔥 環境減益：硫磺高溫（需求高溫抗性 ${layer2.hazard.requirement}）</strong>
+            <div class="small-text">
+              ${
+                layer2Hazard.active
+                  ? `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong>，戰鬥中每秒承受 <strong>-${layer2Hazard.dps} HP</strong> 環境灼燒！建議裝備「耐熱秘藥」(+15) 或鍛造第 2 層耐炎裝備。`
+                  : `目前高溫抗性 <strong>${layer2Hazard.resist} / ${layer2Hazard.requirement}</strong> — ✅ 已達門檻，完全免疫環境灼燒！`
+              }
+            </div>
+          </div>
+          <span class="badge ${layer2Hazard.active ? 'badge-danger' : 'badge-ok'}">${layer2Hazard.active ? `灼燒 -${layer2Hazard.dps}/s` : '免疫灼燒 ✓'}</span>
+        </div>
+        <div class="card-grid">${layer2Monsters.map(renderMonsterCard).join('')}</div>
+      `
+      : `
+        <div class="card layer2-card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">第 2 層：${escapeHtml(layer2.name)}</div>
+              <div class="card-sub">${escapeHtml(layer2.description)}</div>
+            </div>
+            <span class="badge">🔒 尚未解鎖</span>
+          </div>
+          <div class="muted small-text">
+            解鎖條件：擊敗第 1 層守門首領「苔甲巨蟹」。環境減益預覽：🔥 高溫（目前高溫抗性 <strong>${derivedStats.hazardResist.heat} / ${layer2.hazard.requirement}</strong>，未達標每秒最高 -${Math.round(layer2.hazard.damagePctPerSec * 100)}% 生命）
+          </div>
+        </div>
+      `;
+
+    const layer3PreviewHtml = layer3
+      ? `
+        <div class="card layer2-card ${layer3Unlocked ? 'layer2-open' : ''}">
+          <div class="card-head">
+            <div>
+              <div class="card-title">第 3 層：${escapeHtml(layer3.name)}</div>
+              <div class="card-sub">${escapeHtml(layer3.description)}</div>
+            </div>
+            <span class="badge ${layer3Unlocked ? 'badge-ok' : ''}">${layer3Unlocked ? '已解鎖標記 ✓（V0.3 開放）' : '🔒 擊敗炎核巨像解鎖'}</span>
+          </div>
+          <div class="muted small-text">
+            環境減益預覽：⚡ 雷蝕（目前雷蝕抗性 <strong>${derivedStats.hazardResist.shock} / ${layer3.hazard.requirement}</strong>，未達標每秒最高 -${Math.round(layer3.hazard.damagePctPerSec * 100)}% 生命）
+          </div>
+        </div>
+      `
+      : '';
+
+    const progressBadgeText = layer3Unlocked
+      ? '🔓 第 3 層標記已解鎖'
+      : layer2Unlocked
+        ? '🔓 第 2 層開放中'
+        : '🔒 第 2 層未解鎖';
 
     return `
       <section class="panel-header">
         <div>
           <h2>⚔️ 深淵探索 <span class="lv-badge">戰鬥 Lv.${combatSkill.level}</span></h2>
-          <p class="muted">第 1 層「${escapeHtml(layer1.name)}」— 擊敗守門首領「苔甲巨蟹」即可解鎖第 2 層「${escapeHtml(layer2.name)}」標記。</p>
+          <p class="muted">討伐層界魔物與守門首領；第 2 層「${escapeHtml(layer2.name)}」需注意高溫抗性與戰鬥秘藥補給。</p>
         </div>
         <div class="skill-xp-box">
           <div class="xp-meta">
             <span>戰鬥經驗 ${combatSkill.xp.toLocaleString()} / ${nextXp.toLocaleString()}</span>
-            <span>${layer2Unlocked ? '🔓 第 2 層已解鎖' : '🔒 第 2 層未解鎖'}</span>
+            <span>${progressBadgeText}</span>
           </div>
           <div class="progress-track progress-md">
             <div class="progress-fill fill-xp" style="width:${xpPct.toFixed(1)}%"></div>
@@ -1321,7 +1571,7 @@ export function mountApp(rootEl, store) {
 
           <div class="food-controls">
             <label class="control-row">
-              <span>裝備口糧：</span>
+              <span>🍲 裝備口糧：</span>
               <select data-bind="food-select">
                 <option value="">（未裝備口糧）</option>
                 ${foodItems
@@ -1332,6 +1582,30 @@ export function mountApp(rootEl, store) {
                   .join('')}
               </select>
             </label>
+
+            <label class="control-row">
+              <span>🧪 戰鬥秘藥槽：${selectedPotDef ? `<strong>剩 ${selectedPotCharges} 次｜庫存 ${selectedPotStock} 瓶</strong>` : '<span class="muted">未裝備</span>'}</span>
+              <select data-bind="potion-select">
+                <option value="">（不使用秘藥）</option>
+                ${combatPotions
+                  .map((p) => {
+                    const qty = getItemCount(state, p.id);
+                    return `<option value="${p.id}" ${selectedPotId === p.id ? 'selected' : ''}>${escapeHtml(p.name)} [庫存 ${qty} 瓶]</option>`;
+                  })
+                  .join('')}
+              </select>
+            </label>
+            ${
+              selectedPotDef && (selectedPotDef.consumable?.potion?.scope === 'combat' || selectedPotDef.consumable?.potion?.scope === 'all')
+                ? `<div class="small-text muted">藥效：${escapeHtml(formatPotionEffects(selectedPotDef.consumable.potion))}</div>`
+                : ''
+            }
+            ${
+              selectedPotId && selectedPotCharges === 0 && selectedPotStock === 0
+                ? '<div class="text-warn small-text">⚠️ 目前裝備的秘藥已耗盡，請前往「秘藥鍊金」調製補給。</div>'
+                : ''
+            }
+
             <label class="control-row">
               <span>自動進食門檻：<strong>${autoEatPct}%</strong>（${autoEatHp} HP）</span>
               <input type="range" min="15" max="85" step="5" value="${autoEatPct}" data-bind="auto-eat-range" />
@@ -1348,20 +1622,10 @@ export function mountApp(rootEl, store) {
       </div>
 
       <h3 class="section-title">第 1 層：${escapeHtml(layer1.name)}</h3>
-      <div class="card-grid">${monsterCardsHtml}</div>
+      <div class="card-grid">${layer1CardsHtml}</div>
 
-      <div class="card layer2-card ${layer2Unlocked ? 'layer2-open' : ''}">
-        <div class="card-head">
-          <div>
-            <div class="card-title">第 2 層：${escapeHtml(layer2.name)}</div>
-            <div class="card-sub">${escapeHtml(layer2.description)}</div>
-          </div>
-          <span class="badge ${layer2Unlocked ? 'badge-ok' : ''}">${layer2Unlocked ? '已解鎖標記 ✓（V0.2 開放）' : '尚未解鎖'}</span>
-        </div>
-        <div class="muted small-text">
-          環境減益預覽：🔥 高溫（目前高溫抗性 <strong>${derivedStats.hazardResist.heat} / ${layer2.hazard.requirement}</strong>，未達標每秒 -${Math.round(layer2.hazard.damagePctPerSec * 100)}% 生命）
-        </div>
-      </div>
+      ${layer2SectionHtml}
+      ${layer3PreviewHtml}
 
       <div class="card combat-log-card">
         <div class="card-title">戰鬥紀錄</div>
@@ -1451,7 +1715,9 @@ export function mountApp(rootEl, store) {
               }
 
               const isFood = entry.def.category === 'consumable' && entry.def.subCategory === 'food';
+              const isPotion = entry.def.category === 'consumable' && entry.def.subCategory === 'potion';
               const isSelectedFood = state.player.foodSlot.itemId === entry.itemId;
+              const isSelectedPotion = state.player.potionSlot?.itemId === entry.itemId;
               return `
                 <div class="bag-item-card">
                   <div class="bag-item-head">
@@ -1459,12 +1725,23 @@ export function mountApp(rootEl, store) {
                     <span class="badge">×${entry.qty}</span>
                   </div>
                   <div class="small-text muted">
-                    ${isFood ? `回復 +${entry.def.consumable.healAmount} HP ｜ ` : ''}單價 ${entry.def.sellPrice} 金幣
+                    ${
+                      isFood
+                        ? `回復 +${entry.def.consumable.healAmount} HP ｜ `
+                        : isPotion
+                          ? `${escapeHtml(formatPotionEffects(entry.def.consumable.potion))} ｜ `
+                          : ''
+                    }單價 ${entry.def.sellPrice} 金幣
                   </div>
                   <div class="bag-actions">
                     ${
                       isFood
                         ? `<button class="btn btn-xs ${isSelectedFood ? 'btn-disabled' : 'btn-primary'}" data-action="set-food" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedFood ? 'disabled' : ''}>${isSelectedFood ? '已設為口糧' : '設為口糧'}</button>`
+                        : ''
+                    }
+                    ${
+                      isPotion
+                        ? `<button class="btn btn-xs ${isSelectedPotion ? 'btn-disabled' : 'btn-primary'}" data-action="set-potion" data-item-id="${escapeHtml(entry.itemId)}" ${isSelectedPotion ? 'disabled' : ''}>${isSelectedPotion ? `已裝備秘藥（剩 ${state.player.potionSlot?.remainingCharges || 0} 次）` : '裝備秘藥'}</button>`
                         : ''
                     }
                     <button class="btn btn-xs btn-outline" data-action="sell-stackable" data-item-id="${escapeHtml(entry.itemId)}" data-qty="1">賣 1</button>
@@ -1521,6 +1798,8 @@ export function mountApp(rootEl, store) {
         state.activeAction.type,
         state.activeAction.recipeId,
         state.actionQueue,
+        state.player.potionSlot,
+        state.progression.unlockedLayers,
         state.inventory.stackables,
         Object.keys(state.inventory.equipmentInstances).length,
       ]);
@@ -1533,6 +1812,8 @@ export function mountApp(rootEl, store) {
         state.actionQueue,
         state.activeAction.type,
         state.activeAction.recipeId,
+        state.player.potionSlot,
+        state.progression.unlockedLayers,
         LIFE_SKILLS.map((id) => state.skills[id].level),
         state.inventory.stackables,
         Object.keys(state.inventory.equipmentInstances).length,
@@ -1559,6 +1840,7 @@ export function mountApp(rootEl, store) {
         derivedStats.critChance,
         derivedStats.hazardResist,
         state.player.foodSlot,
+        state.player.potionSlot,
         state.settings.autoRetreatOnLowFood,
         state.progression.defeatedBosses,
         state.progression.unlockedLayers,
@@ -1572,6 +1854,7 @@ export function mountApp(rootEl, store) {
       uiState.inventoryFilter,
       state.player.equipped,
       state.player.foodSlot,
+      state.player.potionSlot,
       state.inventory.stackables,
       Object.keys(state.inventory.equipmentInstances),
       derivedStats.attack,
@@ -1658,15 +1941,24 @@ export function mountApp(rootEl, store) {
         const reasonText =
           offlineSummary.retreatReason === 'lethal_hit_risk'
             ? '怪物單擊最高傷害高於自動進食安全線，為避免離線暴斃已自動撤退。'
-            : offlineSummary.retreatReason === 'low_food'
-              ? '離線期間口糧耗盡，已於安全擊殺數後自動撤退回營地。'
-              : '戰鬥風險過高，已自動撤退回營地。';
+            : offlineSummary.retreatReason === 'potion_exhausted'
+              ? '離線期間戰鬥秘藥耗盡，為避免失去環境抗性或屬性加成已安全撤退回營地。'
+              : offlineSummary.retreatReason === 'low_food'
+                ? '離線期間口糧耗盡，已於安全擊殺數後自動撤退回營地。'
+                : '戰鬥風險過高，已自動撤退回營地。';
         alertHtml = `<div class="modal-alert alert-warn">🛡️ ${reasonText}</div>`;
       } else if (offlineSummary.stoppedReason === 'queue_finished') {
         alertHtml = `<div class="modal-alert alert-ok">✅ 離線期間動作佇列已全部完成！</div>`;
       } else if (offlineSummary.stoppedReason === 'queue_blocked') {
         alertHtml = `<div class="modal-alert alert-warn">⚠️ 離線期間佇列中所有剩餘項目皆因原料不足、滿倉或等級不足而停止。</div>`;
       }
+
+      const bossName = offlineSummary.bossDefeatedId
+        ? gameData.monsters[offlineSummary.bossDefeatedId]?.name || offlineSummary.bossDefeatedId
+        : '苔甲巨蟹';
+      const unlockedLayerNames = (offlineSummary.unlockedLayers || [])
+        .map((lid) => gameData.layers[lid]?.name || lid)
+        .join('、');
 
       modalRootEl.innerHTML = `
         <div class="modal-backdrop">
@@ -1684,8 +1976,8 @@ export function mountApp(rootEl, store) {
               ${offlineSummary.goldGained > 0 ? `<div>獲得金幣：<strong>+${offlineSummary.goldGained.toLocaleString()}</strong></div>` : ''}
             </div>
             ${queueStepsHtml}
-            ${offlineSummary.bossFirstDefeated ? '<div class="modal-alert alert-ok">🎉 離線期間首次擊敗守門首領「苔甲巨蟹」！</div>' : ''}
-            ${offlineSummary.unlockedLayers?.length ? '<div class="modal-alert alert-ok">🔓 已解鎖第 2 層「硫磺熔洞」標記！</div>' : ''}
+            ${offlineSummary.bossFirstDefeated ? `<div class="modal-alert alert-ok">🎉 離線期間首次擊敗守門首領「${escapeHtml(bossName)}」！</div>` : ''}
+            ${unlockedLayerNames ? `<div class="modal-alert alert-ok">🔓 已解鎖層界「${escapeHtml(unlockedLayerNames)}」！</div>` : ''}
             ${gainedList ? `<div class="modal-list-block"><strong>獲得物品</strong><ul>${gainedList}</ul></div>` : ''}
             ${consumedList ? `<div class="modal-list-block"><strong>消耗物品</strong><ul>${consumedList}</ul></div>` : ''}
             ${lostList ? `<div class="modal-list-block"><strong>🎒 倉庫已滿未能拾取</strong><ul>${lostList}</ul></div>` : ''}
