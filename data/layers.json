@@ -23,9 +23,19 @@
     "id": "layer_3",
     "order": 3,
     "name": "齒輪廢都",
-    "description": "遠古魔導工坊遺址，雷蝕電弧在斷垣間跳動（V0.3 開放探索與魔偶自動化，需擊敗炎核巨像解鎖標記）。",
+    "description": "遠古魔導工坊遺址，雷蝕電弧在斷垣間跳動。雷蝕抗性未達 30 將持續受到電擊，擊敗魔物可取得魔偶組裝零件。",
     "unlockCondition": { "type": "defeat_boss", "targetId": "boss_pyro_golem" },
-    "hazard": { "type": "shock", "requirement": 30, "damagePctPerSec": 0.04 },
+    "hazard": { "type": "shock", "requirement": 30, "damagePctPerSec": 0.035 },
+    "monsterIds": ["mon_clockwork_scout", "mon_arc_sentinel"],
+    "bossId": "boss_overclock_titan"
+  },
+  "layer_4": {
+    "id": "layer_4",
+    "order": 4,
+    "name": "虛空裂隙",
+    "description": "層界最深處的時空斷層（V0.4 預告區域，需擊敗超頻巨機解鎖標記）。",
+    "unlockCondition": { "type": "defeat_boss", "targetId": "boss_overclock_titan" },
+    "hazard": { "type": "void", "requirement": 35, "damagePctPerSec": 0.04 },
     "monsterIds": [],
     "bossId": ""
   }

@@ -1,6 +1,7 @@
 export const VALID_SKILL_IDS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy', 'combat'];
 export const VALID_EQUIP_SLOTS = ['weapon', 'head', 'body', 'hands', 'feet', 'accessory'];
 export const VALID_POTION_SCOPES = ['skill', 'combat', 'all'];
+export const VALID_COMBAT_STYLES = ['melee', 'ranged', 'magic'];
 
 /**
  * 驗證靜態資料表之間的外鍵與基本欄位完整性。
@@ -26,6 +27,9 @@ export function validateGameData(gameData) {
       if (!item.equipment || !VALID_EQUIP_SLOTS.includes(item.equipment.slot)) {
         errors.push(`裝備 items["${key}"] 的 equipment.slot 無效`);
       }
+      if (item.equipment?.combatStyle && !VALID_COMBAT_STYLES.includes(item.equipment.combatStyle)) {
+        errors.push(`裝備 items["${key}"] 的 equipment.combatStyle 無效`);
+      }
     }
     if (item.category === 'consumable' && item.subCategory === 'food') {
       if (!item.consumable || typeof item.consumable.healAmount !== 'number' || item.consumable.healAmount <= 0) {
@@ -40,6 +44,15 @@ export function validateGameData(gameData) {
         errors.push(`秘藥 items["${key}"] 的 potion.scope 無效`);
       } else if (!p.effects || typeof p.effects !== 'object') {
         errors.push(`秘藥 items["${key}"] 缺少 potion.effects`);
+      }
+    }
+    if (item.category === 'consumable' && (item.subCategory === 'ammo' || item.subCategory === 'rune')) {
+      const a = item.consumable?.ammo;
+      const expectedStyle = item.subCategory === 'ammo' ? 'ranged' : 'magic';
+      if (!a || a.style !== expectedStyle) {
+        errors.push(`彈藥／符文 items["${key}"] 的 consumable.ammo.style 必須為 "${expectedStyle}"`);
+      } else if (typeof a.attack !== 'number' || a.attack <= 0) {
+        errors.push(`彈藥／符文 items["${key}"] 必須定義正數 consumable.ammo.attack`);
       }
     }
   }
@@ -114,6 +127,9 @@ export function validateGameData(gameData) {
     }
     if (!Number.isInteger(monster.respawnTimeMs) || monster.respawnTimeMs < 0) {
       errors.push(`monsters["${key}"].respawnTimeMs 必須為非負整數毫秒`);
+    }
+    if (monster.combatStyle && !VALID_COMBAT_STYLES.includes(monster.combatStyle)) {
+      errors.push(`monsters["${key}"].combatStyle "${monster.combatStyle}" 無效`);
     }
     for (const drop of monster.drops || []) {
       if (!items[drop.itemId]) {

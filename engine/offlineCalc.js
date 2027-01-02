@@ -1,6 +1,6 @@
 import {
-  calcHitDamage,
-  calcMitigatedDamage,
+  calcCombatHitDamage,
+  getCombatTriangleMod,
   calcEffectiveHitChance,
   calcLayerHazardDps,
   getMasteryPoolBonuses,
@@ -23,6 +23,7 @@ import {
   stopAction,
 } from './actionRunner.js';
 import { checkLayerUnlocks } from './combatEngine.js';
+import { calculateOfflineGolemProgress } from './golemEngine.js';
 
 export function sampleBinomial(trials, chance, rng = Math.random) {
   if (trials <= 0 || chance <= 0) return 0;
@@ -219,7 +220,11 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
   const SAMPLE_FIGHTS = 10;
   let totalTimeMs = 0;
   let totalDamageTaken = 0;
+  let totalPlayerSwings = 0;
   const thresholdHp = playerStats.maxHp * autoEatThreshold;
+  const playerStyle = playerStats.combatStyle || 'melee';
+  const monsterStyle = monster.combatStyle || 'melee';
+  const triangle = getCombatTriangleMod(playerStyle, monsterStyle);
   const playerHitChance = calcEffectiveHitChance(playerStats.accuracy, monster.stats.evasion || 0);
   const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, playerStats.evasion);
   const hazard = calcLayerHazardDps(layer, playerStats);
@@ -251,7 +256,7 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
         hp -= hazard.dps;
         totalDamageTaken += hazard.dps;
         if (hp <= 0) {
-          return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0 };
+          return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0, avgSwingsPerKill: 0 };
         }
         if (foodHealAmount > 0) {
           while (hp <= thresholdHp && hp < playerStats.maxHp) {
@@ -262,8 +267,13 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
 
       if (playerTimer >= playerStats.attackSpeedMs) {
         playerTimer -= playerStats.attackSpeedMs;
+        totalPlayerSwings += 1;
         if (rng() < playerHitChance) {
-          let dmg = calcHitDamage(playerStats.attack, monster.stats.defense);
+          let dmg = calcCombatHitDamage(playerStats.attack, monster.stats.defense, {
+            attackerStyle: playerStyle,
+            damageType: 'physical',
+            triangleMultiplier: triangle.dmgDealtMult,
+          });
           if (rng() < playerStats.critChance) {
             dmg = Math.max(dmg + 1, Math.floor(dmg * playerStats.critMultiplier));
           }
@@ -275,17 +285,17 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
       if (monsterTimer >= monster.stats.attackSpeedMs) {
         monsterTimer -= monster.stats.attackSpeedMs;
         if (rng() < monHitChance) {
-          const dmg = calcMitigatedDamage(
-            monster.stats.attack,
-            playerStats.defense,
-            monster.damageType || 'physical',
-            playerStats.hazardResist
-          );
+          const dmg = calcCombatHitDamage(monster.stats.attack, playerStats.defense, {
+            attackerStyle: monsterStyle,
+            damageType: monster.damageType || 'physical',
+            hazardResist: playerStats.hazardResist,
+            triangleMultiplier: triangle.dmgTakenMult,
+          });
           hp -= dmg;
           totalDamageTaken += dmg;
         }
         if (hp <= 0) {
-          return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0 };
+          return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0, avgSwingsPerKill: 0 };
         }
         if (foodHealAmount > 0) {
           while (hp <= thresholdHp && hp < playerStats.maxHp) {
@@ -296,7 +306,7 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
     }
 
     if (monsterHp > 0) {
-      return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0 };
+      return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0, avgSwingsPerKill: 0 };
     }
 
     totalTimeMs += fightElapsedMs + monster.respawnTimeMs;
@@ -306,6 +316,7 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
     safe: true,
     avgKillTimeMs: Math.max(1000, Math.round(totalTimeMs / SAMPLE_FIGHTS)),
     avgDamagePerKill: totalDamageTaken / SAMPLE_FIGHTS,
+    avgSwingsPerKill: Math.max(1, totalPlayerSwings / SAMPLE_FIGHTS),
   };
 }
 
@@ -335,6 +346,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     unlockedLayers: [],
     usedQueue: false,
     queueSteps: [],
+    golemSummary: null,
   };
 
   if (rawElapsedMs < 0) {
@@ -343,7 +355,11 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     return summary;
   }
 
-  if (rawElapsedMs === 0 || state.activeAction.type === 'idle') {
+  const hasActiveGolem = Boolean(
+    state.golem?.unlocked && state.golem?.level >= 1 && state.golem?.activeAction?.type === 'skill'
+  );
+
+  if (rawElapsedMs === 0 || (state.activeAction.type === 'idle' && !hasActiveGolem)) {
     state.meta.lastSavedAt = nowMs;
     return summary;
   }
@@ -356,6 +372,14 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
 
   state.meta.totalPlayTimeMs = (state.meta.totalPlayTimeMs || 0) + summary.effectiveMs;
 
+  const finalizeWithGolem = () => {
+    if (hasActiveGolem && summary.effectiveMs > 0) {
+      summary.golemSummary = calculateOfflineGolemProgress(state, summary.effectiveMs, gameData, rng);
+    }
+    state.meta.lastSavedAt = nowMs;
+    return summary;
+  };
+
   if (state.activeAction.type === 'skill') {
     const initialQueueItem = getActiveQueueItem(state);
 
@@ -363,8 +387,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       const recipe = gameData.recipes[state.activeAction.recipeId];
       if (!recipe) {
         stopAction(state);
-        state.meta.lastSavedAt = nowMs;
-        return summary;
+        return finalizeWithGolem();
       }
 
       summary.actionName = recipe.name;
@@ -385,8 +408,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
         state.activeAction.progressMs = totalTimeMs - completions * actionTimeMs;
       }
 
-      state.meta.lastSavedAt = nowMs;
-      return summary;
+      return finalizeWithGolem();
     }
 
     // 佇列連續離線結算：前項產出可即時供給後項加工，支援指定次數／MAX／無限與循環／自動跳項
@@ -596,29 +618,38 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       summary.queueSteps.length > 1
         ? `動作佇列（${summary.queueSteps.length} 項）`
         : summary.queueSteps[0]?.recipeName || '動作佇列';
-    state.meta.lastSavedAt = nowMs;
-    return summary;
+    return finalizeWithGolem();
   }
 
   if (state.activeAction.type === 'combat') {
     const monster = gameData.monsters[state.activeAction.monsterId];
     if (!monster) {
       stopAction(state);
-      state.meta.lastSavedAt = nowMs;
-      return summary;
+      return finalizeWithGolem();
     }
 
     summary.actionName = `討伐 ${monster.name}`;
     const layer = gameData.layers?.[monster.layerId] || null;
     const playerStats = derivePlayerStats(state, gameData);
+    const playerStyle = playerStats.combatStyle || 'melee';
+    const monsterStyle = monster.combatStyle || 'melee';
+    const triangle = getCombatTriangleMod(playerStyle, monsterStyle);
+
+    if (playerStats.requiresAmmo && !playerStats.ammoReady) {
+      summary.retreated = true;
+      summary.retreatReason = 'ammo_exhausted';
+      stopAction(state);
+      return finalizeWithGolem();
+    }
+
     const autoEatThreshold = state.player.foodSlot?.autoEatThreshold ?? 0.4;
     const autoEatLine = Math.floor(playerStats.maxHp * autoEatThreshold);
-    const monsterMaxHit = calcMitigatedDamage(
-      monster.stats.attack,
-      playerStats.defense,
-      monster.damageType || 'physical',
-      playerStats.hazardResist
-    );
+    const monsterMaxHit = calcCombatHitDamage(monster.stats.attack, playerStats.defense, {
+      attackerStyle: monsterStyle,
+      damageType: monster.damageType || 'physical',
+      hazardResist: playerStats.hazardResist,
+      triangleMultiplier: triangle.dmgTakenMult,
+    });
 
     const foodId = state.player.foodSlot?.itemId;
     const foodDef = foodId ? gameData.items[foodId] : null;
@@ -629,8 +660,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       summary.retreated = true;
       summary.retreatReason = 'lethal_hit_risk';
       stopAction(state);
-      state.meta.lastSavedAt = nowMs;
-      return summary;
+      return finalizeWithGolem();
     }
 
     const sample = simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng, layer);
@@ -638,13 +668,25 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       summary.retreated = true;
       summary.retreatReason = 'unsafe_combat';
       stopAction(state);
-      state.meta.lastSavedAt = nowMs;
-      return summary;
+      return finalizeWithGolem();
     }
 
     const timeKills = Math.floor(summary.effectiveMs / sample.avgKillTimeMs);
     let safeKills = timeKills;
     let foodNeeded = 0;
+
+    // 遠程／魔法彈藥與符文續航上限（每次玩家攻擊消耗 1 個）
+    const activeAmmoId = playerStats.requiresAmmo ? playerStats.activeAmmoId : null;
+    const ownedAmmo = activeAmmoId ? getItemCount(state, activeAmmoId) : 0;
+    if (playerStats.requiresAmmo) {
+      const swingsPerKill = Math.max(1, Math.ceil(sample.avgSwingsPerKill || 1));
+      const maxAmmoKills = Math.floor(ownedAmmo / swingsPerKill);
+      if (maxAmmoKills < safeKills) {
+        safeKills = Math.max(0, maxAmmoKills);
+        summary.retreated = true;
+        summary.retreatReason = 'ammo_exhausted';
+      }
+    }
 
     // 若啟用戰鬥秘藥，離線最多以秘藥總次數作為安全上限（避免 1 瓶藥無限保底 24 小時）
     const potSlot = state.player.potionSlot;
@@ -685,6 +727,14 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     if (foodNeeded > 0 && foodId) {
       removeStackable(state, foodId, foodNeeded);
       summary.consumedItems[foodId] = (summary.consumedItems[foodId] || 0) + foodNeeded;
+    }
+
+    if (safeKills > 0 && activeAmmoId) {
+      const ammoNeeded = Math.min(ownedAmmo, Math.max(1, Math.round(safeKills * (sample.avgSwingsPerKill || 1))));
+      if (ammoNeeded > 0) {
+        removeStackable(state, activeAmmoId, ammoNeeded);
+        summary.consumedItems[activeAmmoId] = (summary.consumedItems[activeAmmoId] || 0) + ammoNeeded;
+      }
     }
 
     if (safeKills > 0) {
@@ -767,10 +817,8 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       stopAction(state);
     }
 
-    state.meta.lastSavedAt = nowMs;
-    return summary;
+    return finalizeWithGolem();
   }
 
-  state.meta.lastSavedAt = nowMs;
-  return summary;
+  return finalizeWithGolem();
 }

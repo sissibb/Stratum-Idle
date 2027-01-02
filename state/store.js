@@ -15,6 +15,7 @@ import {
   clearLoadout,
   derivePlayerStats,
   setPotionSlot,
+  setAmmoSlot,
   spendMasteryPoolOnRecipe,
   addQueueItem,
   updateQueueItem,
@@ -25,6 +26,19 @@ import {
   startQueue,
 } from '../engine/actionRunner.js';
 import { startCombat, tickCombat } from '../engine/combatEngine.js';
+import {
+  craftOrUpgradeGolem,
+  startGolemSkillAction,
+  stopGolemAction,
+  addGolemQueueItem,
+  updateGolemQueueItem,
+  removeGolemQueueItem,
+  moveGolemQueueItem,
+  setGolemQueueLoop,
+  clearGolemQueue,
+  startGolemQueue,
+  tickGolem,
+} from '../engine/golemEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
 import {
   createInitialSaveState,
@@ -79,6 +93,7 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     activeTab: 'mining',
     skillLayerTabs: {},
     combatLayerTab: null,
+    queueViewTarget: 'player',
     inventorySubTab: 'equipment',
     inventoryFilter: 'all',
     inventoryTierFilter: 'all',
@@ -167,6 +182,11 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
 
     setCombatLayerTab(layerId) {
       uiState = { ...uiState, combatLayerTab: layerId };
+      notify();
+    },
+
+    setQueueViewTarget(target) {
+      uiState = { ...uiState, queueViewTarget: target === 'golem' ? 'golem' : 'player' };
       notify();
     },
 
@@ -336,7 +356,12 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     startCombat(monsterId) {
       const res = startCombat(state, monsterId, gameData);
       if (!res.ok) {
-        pushNotification('尚未解鎖此層界或目標無效。', 'warn');
+        if (res.reason === 'missing_ammo') {
+          const needLabel = res.combatStyle === 'ranged' ? '🏹 箭矢' : '🔮 符文';
+          pushNotification(`請先在「彈藥／符文槽」裝備對應且有庫存的 ${needLabel}！`, 'warn');
+        } else {
+          pushNotification('尚未解鎖此層界或目標無效。', 'warn');
+        }
       } else {
         const mon = gameData.monsters[monsterId];
         pushCombatLog([`進入戰鬥：遭遇 ${mon.name}！`]);
@@ -392,6 +417,144 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
             : `🧪 已指定「${name}」（庫存為 0，鍊製後自動生效）`,
           res.remainingCharges > 0 ? 'success' : 'warn'
         );
+      }
+      notify();
+      return res;
+    },
+
+    setAmmoSlot(itemId) {
+      const res = setAmmoSlot(state, itemId || null, gameData);
+      if (!res.ok) {
+        pushNotification('無效的彈藥／符文項目。', 'warn');
+      } else if (!itemId) {
+        pushNotification('已卸下彈藥／符文槽。', 'info');
+      } else {
+        const def = gameData.items[itemId];
+        const icon = def?.subCategory === 'rune' ? '🔮' : '🏹';
+        pushNotification(`${icon} 已裝備「${def?.name || itemId}」`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    craftOrUpgradeGolem() {
+      const res = craftOrUpgradeGolem(state, gameData);
+      if (!res.ok) {
+        const msg =
+          res.reason === 'layer_locked'
+            ? '需先解鎖第 3 層「齒輪廢都」才能組裝魔偶。'
+            : res.reason === 'max_level'
+              ? '魔偶工匠已達最高階（Lv.6 · 100% 效率）！'
+              : res.reason === 'insufficient_gold'
+                ? `金幣不足（需要 ${res.nextTier.goldCost.toLocaleString()} 金幣）。`
+                : '組裝／升級素材不足，請先在第 3 層收集齒輪與核心。';
+        pushNotification(msg, 'warn');
+      } else {
+        const pct = Math.round(res.tier.speedRatio * 100);
+        pushNotification(
+          res.level === 1
+            ? `🤖 成功組裝「${res.tier.name}」（效率 ${pct}%）！現在可與玩家同時雙佇列運作！`
+            : `🤖 魔偶升級至 Lv.${res.level}「${res.tier.name}」（效率提升至 ${pct}%）！`,
+          'success'
+        );
+      }
+      notify();
+      return res;
+    },
+
+    startGolemSkill(skillId, recipeId) {
+      const res = startGolemSkillAction(state, skillId, recipeId, gameData);
+      if (!res.ok) {
+        const msgMap = {
+          golem_locked: '請先在「魔偶工坊」組裝魔偶。',
+          level_too_low: '技能等級不足，魔偶無法執行此配方。',
+          layer_locked: '尚未解鎖對應層界。',
+          insufficient_inputs: '原料不足，魔偶無法開始加工。',
+          inventory_full: '倉庫已滿，魔偶無法開始動作。',
+        };
+        pushNotification(msgMap[res.reason] || '魔偶無法執行此動作。', 'warn');
+      } else {
+        const name = gameData.recipes[recipeId]?.name || recipeId;
+        pushNotification(`🤖 魔偶已開始執行：「${name}」`, 'success');
+      }
+      notify();
+      return res;
+    },
+
+    stopGolemAction() {
+      stopGolemAction(state);
+      pushNotification('🤖 已停止魔偶動作。', 'info');
+      notify();
+    },
+
+    addToGolemQueue({ skillId, recipeId, mode = 'count', targetCount = 50, autoStart = false }) {
+      const res = addGolemQueueItem(state, { skillId, recipeId, mode, targetCount }, gameData);
+      if (!res.ok) {
+        const msgMap = {
+          golem_locked: '請先在「魔偶工坊」組裝魔偶。',
+          queue_full: '魔偶佇列已達上限（20 項）。',
+          invalid_recipe: '無法將此配方加入魔偶佇列。',
+        };
+        pushNotification(msgMap[res.reason] || '無法加入魔偶佇列。', 'warn');
+        notify();
+        return res;
+      }
+      const label = formatQueueLabel(res.item.recipeId, res.item.mode, res.item.targetCount);
+      if (autoStart && state.golem?.activeAction?.type === 'idle') {
+        const startRes = startGolemQueue(state, gameData);
+        pushNotification(
+          startRes.ok ? `🤖 已加入並啟動魔偶佇列：${label}` : `🤖 已加入魔偶佇列：${label}`,
+          startRes.ok ? 'success' : 'info'
+        );
+      } else {
+        pushNotification(`🤖 已加入魔偶佇列：${label}`, 'info');
+      }
+      notify();
+      return res;
+    },
+
+    updateGolemQueueItem(itemId, patch) {
+      const res = updateGolemQueueItem(state, itemId, patch);
+      notify();
+      return res;
+    },
+
+    removeGolemQueueItem(itemId) {
+      const res = removeGolemQueueItem(state, itemId, gameData);
+      notify();
+      return res;
+    },
+
+    moveGolemQueueItem(itemId, direction) {
+      const res = moveGolemQueueItem(state, itemId, direction);
+      notify();
+      return res;
+    },
+
+    setGolemQueueLoop(enabled) {
+      const res = setGolemQueueLoop(state, enabled);
+      pushNotification(res.loop ? '🤖 已開啟魔偶佇列循環模式' : '🤖 已關閉魔偶佇列循環模式', 'info');
+      notify();
+      return res;
+    },
+
+    clearGolemQueue() {
+      clearGolemQueue(state);
+      pushNotification('🤖 已清空魔偶佇列。', 'info');
+      notify();
+    },
+
+    startGolemQueue() {
+      const res = startGolemQueue(state, gameData);
+      if (res.ok) {
+        const name = gameData.recipes[res.item.recipeId]?.name || res.item.recipeId;
+        pushNotification(`🤖 魔偶佇列啟動：「${name}」`, 'success');
+      } else if (res.reason === 'golem_locked') {
+        pushNotification('請先在第 3 層組裝魔偶。', 'warn');
+      } else if (res.reason === 'queue_empty') {
+        pushNotification('魔偶佇列目前為空，請先加入生產配方。', 'warn');
+      } else {
+        pushNotification('魔偶佇列內項目皆暫時無法執行（原料不足或滿倉）。', 'warn');
       }
       notify();
       return res;
@@ -606,6 +769,8 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
         }
         if (res.playerDied) {
           pushNotification('生命耗盡，已緊急撤回營地休整。', 'danger');
+        } else if (res.ammoExhausted) {
+          pushNotification('⚠️ 箭矢／符文已耗盡，已自動撤回營地補充。', 'warn');
         } else if (res.retreated) {
           pushNotification('口糧耗盡且生命低於安全線，已自動撤退。', 'warn');
         }
@@ -620,6 +785,20 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
         if (state.player.hp < derived.maxHp) {
           const regen = (derived.maxHp * 0.02 * dtMs) / 1000;
           state.player.hp = Math.min(derived.maxHp, state.player.hp + regen);
+        }
+      }
+
+      // 魔偶工匠獨立並行推進（與玩家戰鬥或技能動作同時執行）
+      if (state.golem?.unlocked && state.golem?.activeAction?.type === 'skill') {
+        const gRes = tickGolem(state, dtMs, gameData);
+        if (gRes.stoppedReason === 'queue_finished') {
+          pushNotification('🤖 魔偶佇列已全部完成！', 'success');
+        } else if (gRes.stoppedReason === 'insufficient_inputs') {
+          pushNotification('🤖 魔偶原料不足，已暫停作業。', 'warn');
+        } else if (gRes.stoppedReason === 'inventory_full') {
+          pushNotification('🤖 倉庫已滿，魔偶已暫停作業。', 'warn');
+        } else if (gRes.stoppedReason === 'queue_blocked') {
+          pushNotification('🤖 魔偶佇列目前全部受阻，已自動停止。', 'warn');
         }
       }
 

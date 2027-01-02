@@ -1827,6 +1827,77 @@ body {
   gap: 6px;
 }
 
+/* ==========================================
+   V0.3：戰鬥三角流派標籤與魔偶工坊樣式
+   ========================================== */
+.style-badge {
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.style-melee {
+  background: rgba(235, 111, 90, 0.16);
+  color: #ffb2a3;
+  border-color: rgba(235, 111, 90, 0.4);
+}
+
+.style-ranged {
+  background: rgba(88, 204, 134, 0.16);
+  color: #a6f3c2;
+  border-color: rgba(88, 204, 134, 0.4);
+}
+
+.style-magic {
+  background: rgba(154, 125, 255, 0.18);
+  color: #d2c2ff;
+  border-color: rgba(154, 125, 255, 0.45);
+}
+
+.golem-pill {
+  cursor: pointer;
+  border: 1px solid rgba(114, 198, 255, 0.35);
+  background: rgba(31, 64, 90, 0.45);
+  color: #cdeaff;
+}
+
+.golem-status-card,
+.golem-upgrade-card {
+  margin-bottom: 14px;
+}
+
+.golem-tier-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.golem-tier-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.golem-tier-row.tier-done {
+  border-color: rgba(69, 201, 158, 0.4);
+  background: rgba(69, 201, 158, 0.07);
+}
+
+.golem-tier-row.tier-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(69, 201, 158, 0.25);
+}
+
+.golem-offline-block {
+  border-left: 3px solid #6ec1ff;
+  padding-left: 10px;
+}
+
+
 
 
 

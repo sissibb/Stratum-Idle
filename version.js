@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.2.3';
+export const APP_VERSION = '0.3.0';
 
 /**
  * 比較兩個語意化版本字串（例："0.2.3" vs "0.2.2"）

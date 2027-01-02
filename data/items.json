@@ -550,5 +550,478 @@
       "hazardResist": { "heat": 15, "shock": 8 },
       "maxAffixes": 0
     }
+  },
+  "ammo_iron_arrow": {
+    "id": "ammo_iron_arrow",
+    "name": "粗鐵箭矢",
+    "category": "consumable",
+    "subCategory": "ammo",
+    "tier": 1,
+    "stackable": true,
+    "sellPrice": 3,
+    "consumable": {
+      "ammo": { "style": "ranged", "attack": 3, "accuracy": 0.02, "critChance": 0.01 }
+    }
+  },
+  "ammo_sulfur_arrow": {
+    "id": "ammo_sulfur_arrow",
+    "name": "硫鋼箭矢",
+    "category": "consumable",
+    "subCategory": "ammo",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 7,
+    "consumable": {
+      "ammo": { "style": "ranged", "attack": 8, "accuracy": 0.04, "critChance": 0.03 }
+    }
+  },
+  "ammo_volt_bolt": {
+    "id": "ammo_volt_bolt",
+    "name": "雷銅弩箭",
+    "category": "consumable",
+    "subCategory": "ammo",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 14,
+    "consumable": {
+      "ammo": { "style": "ranged", "attack": 16, "accuracy": 0.05, "critChance": 0.05 }
+    }
+  },
+  "rune_moss_shard": {
+    "id": "rune_moss_shard",
+    "name": "微光符文石",
+    "category": "consumable",
+    "subCategory": "rune",
+    "tier": 1,
+    "stackable": true,
+    "sellPrice": 4,
+    "consumable": {
+      "ammo": { "style": "magic", "attack": 4, "accuracy": 0.02, "critChance": 0.02 }
+    }
+  },
+  "rune_ember_stone": {
+    "id": "rune_ember_stone",
+    "name": "熾炎符文石",
+    "category": "consumable",
+    "subCategory": "rune",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 8,
+    "consumable": {
+      "ammo": { "style": "magic", "attack": 9, "accuracy": 0.03, "critChance": 0.04 }
+    }
+  },
+  "rune_arc_core": {
+    "id": "rune_arc_core",
+    "name": "電弧符文石",
+    "category": "consumable",
+    "subCategory": "rune",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 16,
+    "consumable": {
+      "ammo": { "style": "magic", "attack": 17, "accuracy": 0.05, "critChance": 0.05 }
+    }
+  },
+  "eq_moss_bow": {
+    "id": "eq_moss_bow",
+    "name": "苔木短弓",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 1,
+    "stackable": false,
+    "sellPrice": 78,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "ranged",
+      "stats": {
+        "attack": 16,
+        "defense": 0,
+        "maxHp": 5,
+        "attackSpeedMs": 1500,
+        "accuracy": 0.1,
+        "evasion": 0.04,
+        "critChance": 0.12
+      },
+      "hazardResist": { "toxin": 4 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_glow_staff": {
+    "id": "eq_glow_staff",
+    "name": "微光法杖",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 1,
+    "stackable": false,
+    "sellPrice": 82,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "magic",
+      "stats": {
+        "attack": 18,
+        "defense": 0,
+        "maxHp": 5,
+        "attackSpeedMs": 1950,
+        "accuracy": 0.08,
+        "evasion": 0.02,
+        "critChance": 0.09
+      },
+      "hazardResist": { "toxin": 6 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_sulfur_bow": {
+    "id": "eq_sulfur_bow",
+    "name": "硫磺強弓",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 195,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "ranged",
+      "stats": {
+        "attack": 28,
+        "defense": 1,
+        "maxHp": 10,
+        "attackSpeedMs": 1550,
+        "accuracy": 0.11,
+        "evasion": 0.05,
+        "critChance": 0.14
+      },
+      "hazardResist": { "heat": 6 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_magma_staff": {
+    "id": "eq_magma_staff",
+    "name": "熔岩法杖",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 205,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "magic",
+      "stats": {
+        "attack": 31,
+        "defense": 1,
+        "maxHp": 15,
+        "attackSpeedMs": 2050,
+        "accuracy": 0.09,
+        "evasion": 0.02,
+        "critChance": 0.11
+      },
+      "hazardResist": { "heat": 8 },
+      "maxAffixes": 0
+    }
+  },
+  "ore_volt_copper": {
+    "id": "ore_volt_copper",
+    "name": "雷銅礦",
+    "category": "material",
+    "subCategory": "ore",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 28
+  },
+  "ore_mithril_gear": {
+    "id": "ore_mithril_gear",
+    "name": "秘銀齒輪礦",
+    "category": "material",
+    "subCategory": "ore",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 40
+  },
+  "mat_insulated_vine": {
+    "id": "mat_insulated_vine",
+    "name": "絕緣膠藤",
+    "category": "material",
+    "subCategory": "herb",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 30
+  },
+  "mat_overload_moss": {
+    "id": "mat_overload_moss",
+    "name": "過載晶苔",
+    "category": "material",
+    "subCategory": "herb",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 36
+  },
+  "mat_gear_part": {
+    "id": "mat_gear_part",
+    "name": "齒輪零件",
+    "category": "material",
+    "subCategory": "monster_part",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 48
+  },
+  "mat_power_core": {
+    "id": "mat_power_core",
+    "name": "動力核心",
+    "category": "material",
+    "subCategory": "monster_part",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 110
+  },
+  "mat_precision_core": {
+    "id": "mat_precision_core",
+    "name": "精密魔偶核心",
+    "category": "material",
+    "subCategory": "monster_part",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 220
+  },
+  "food_volt_soup": {
+    "id": "food_volt_soup",
+    "name": "充能菌菇湯",
+    "category": "consumable",
+    "subCategory": "food",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 125,
+    "consumable": { "healAmount": 280, "buff": null }
+  },
+  "food_gear_steak": {
+    "id": "food_gear_steak",
+    "name": "齒輪燉肉排",
+    "category": "consumable",
+    "subCategory": "food",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 185,
+    "consumable": { "healAmount": 380, "buff": null }
+  },
+  "pot_shock_ward": {
+    "id": "pot_shock_ward",
+    "name": "抗雷秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 88,
+    "consumable": {
+      "potion": {
+        "charges": 25,
+        "scope": "combat",
+        "effects": { "hazardResist": { "shock": 18 } }
+      }
+    }
+  },
+  "pot_overclock_elixir": {
+    "id": "pot_overclock_elixir",
+    "name": "超頻秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 3,
+    "stackable": true,
+    "sellPrice": 220,
+    "consumable": {
+      "potion": {
+        "charges": 30,
+        "scope": "all",
+        "effects": {
+          "attack": 16,
+          "defense": 10,
+          "critChance": 0.1,
+          "hazardResist": { "shock": 25 },
+          "actionSpeedBonus": 0.25
+        }
+      }
+    }
+  },
+  "eq_thunder_hammer": {
+    "id": "eq_thunder_hammer",
+    "name": "雷霆戰錘",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 420,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "melee",
+      "stats": {
+        "attack": 56,
+        "defense": 6,
+        "maxHp": 40,
+        "attackSpeedMs": 2300,
+        "accuracy": 0.06,
+        "evasion": 0,
+        "critChance": 0.1
+      },
+      "hazardResist": { "shock": 8 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_gear_crossbow": {
+    "id": "eq_gear_crossbow",
+    "name": "齒輪連弩",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 410,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "ranged",
+      "stats": {
+        "attack": 42,
+        "defense": 2,
+        "maxHp": 20,
+        "attackSpeedMs": 1450,
+        "accuracy": 0.12,
+        "evasion": 0.06,
+        "critChance": 0.16
+      },
+      "hazardResist": { "shock": 6 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_arc_staff": {
+    "id": "eq_arc_staff",
+    "name": "電弧法杖",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 430,
+    "equipment": {
+      "slot": "weapon",
+      "combatStyle": "magic",
+      "stats": {
+        "attack": 48,
+        "defense": 2,
+        "maxHp": 25,
+        "attackSpeedMs": 1950,
+        "accuracy": 0.1,
+        "evasion": 0.03,
+        "critChance": 0.13
+      },
+      "hazardResist": { "shock": 10 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_insulated_helm": {
+    "id": "eq_insulated_helm",
+    "name": "絕緣頭盔",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 290,
+    "equipment": {
+      "slot": "head",
+      "stats": {
+        "attack": 4,
+        "defense": 14,
+        "maxHp": 60,
+        "accuracy": 0.05,
+        "evasion": 0.02,
+        "critChance": 0.03
+      },
+      "hazardResist": { "shock": 12 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_gear_armor": {
+    "id": "eq_gear_armor",
+    "name": "齒輪機甲",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 460,
+    "equipment": {
+      "slot": "body",
+      "stats": {
+        "attack": 6,
+        "defense": 26,
+        "maxHp": 130,
+        "accuracy": 0.02,
+        "evasion": -0.02,
+        "critChance": 0.03
+      },
+      "hazardResist": { "shock": 16, "void": 6 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_artisan_gloves": {
+    "id": "eq_artisan_gloves",
+    "name": "精密工匠手套",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 310,
+    "equipment": {
+      "slot": "hands",
+      "stats": {
+        "attack": 12,
+        "defense": 10,
+        "maxHp": 45,
+        "accuracy": 0.08,
+        "evasion": 0.04,
+        "critChance": 0.08,
+        "actionSpeedBonus": 0.12
+      },
+      "hazardResist": { "shock": 8 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_maglev_boots": {
+    "id": "eq_maglev_boots",
+    "name": "磁浮戰靴",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 320,
+    "equipment": {
+      "slot": "feet",
+      "stats": {
+        "attack": 2,
+        "defense": 12,
+        "maxHp": 60,
+        "accuracy": 0.03,
+        "evasion": 0.13,
+        "critChance": 0.03,
+        "actionSpeedBonus": 0.05
+      },
+      "hazardResist": { "shock": 10, "void": 5 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_clockwork_emblem": {
+    "id": "eq_clockwork_emblem",
+    "name": "發條核心徽章",
+    "category": "equipment",
+    "subCategory": "accessory",
+    "tier": 3,
+    "stackable": false,
+    "sellPrice": 520,
+    "equipment": {
+      "slot": "accessory",
+      "stats": {
+        "attack": 16,
+        "defense": 14,
+        "maxHp": 90,
+        "accuracy": 0.06,
+        "evasion": 0.05,
+        "critChance": 0.1
+      },
+      "hazardResist": { "shock": 16, "void": 10 },
+      "maxAffixes": 0
+    }
   }
 }
