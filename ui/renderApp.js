@@ -13,6 +13,7 @@ import {
   canRunSkillRecipe,
   getActiveQueueItem,
   getMasteryPoolBonuses,
+  calcMasteryLevelUpCost,
   getActivePotionDef,
   xpForNextLevel,
   masteryXpForNextLevel,
@@ -372,9 +373,24 @@ export function mountApp(rootEl, store) {
       store.startSkill(btn.dataset.skillId, btn.dataset.recipeId);
     } else if (action === 'stop-action') {
       store.stopAction();
+    } else if (action === 'open-mastery-modal') {
+      store.setMasteryModalSkill(btn.dataset.skillId);
+    } else if (action === 'close-mastery-modal') {
+      if (btn.dataset.backdropOnly === '1' && e.target !== btn) return;
+      store.setMasteryModalSkill(null);
     } else if (action === 'spend-mastery') {
+      const levels = Math.max(1, Number(btn.dataset.levels || 1));
+      const warnDrop = btn.dataset.warnDrop || '';
+      if (warnDrop) {
+        const recipeName = btn.dataset.recipeName || btn.dataset.recipeId;
+        const costText = Number(btn.dataset.costXp || 0).toLocaleString();
+        const ok = window.confirm(
+          `⚠️ 這次消耗 ${costText} XP 升級「${recipeName}」會讓熟練公共池跌破 ${warnDrop} 里程碑加成！確定仍要花費嗎？`
+        );
+        if (!ok) return;
+      }
       forceMainRender = true;
-      store.spendMasteryPool(btn.dataset.skillId, btn.dataset.recipeId);
+      store.spendMasteryPool(btn.dataset.skillId, btn.dataset.recipeId, levels);
     } else if (action === 'set-potion') {
       forceMainRender = true;
       store.setPotionSlot(btn.dataset.itemId || null);
@@ -546,6 +562,8 @@ export function mountApp(rootEl, store) {
     } else if (target.matches('[data-bind="auto-retreat-check"]')) {
       forceMainRender = true;
       store.toggleAutoRetreat(target.checked);
+    } else if (target.matches('[data-bind="mastery-safe-lock"]')) {
+      store.setMasterySafeLock(target.checked);
     } else if (target.matches('[data-bind="loadout-consumables-check"]')) {
       forceMainRender = true;
       store.toggleLoadoutConsumables(target.dataset.loadoutId, target.checked);
@@ -757,7 +775,7 @@ export function mountApp(rootEl, store) {
     topBarEl.innerHTML = `
       <div class="brand">
         <span class="brand-title">層界拾荒錄</span>
-        <span class="brand-tag">Stratum Idle V0.2.1</span>
+        <span class="brand-tag">Stratum Idle V0.2.2</span>
       </div>
 
       <div class="top-activity" data-fx-anchor="top-activity">
@@ -1124,11 +1142,7 @@ export function mountApp(rootEl, store) {
             <div class="mastery-row">
               <div class="mastery-head-row">
                 <span class="muted">熟練度 ${mastery.xp}/${mNext}</span>
-                ${
-                  mastery.level < 99
-                    ? `<button class="btn btn-xxs ${canSpendPool ? 'btn-primary' : 'btn-outline'}" data-action="spend-mastery" data-skill-id="${skillId}" data-recipe-id="${recipe.id}" ${canSpendPool ? '' : 'disabled'} title="消耗 ${needPool} 公共池經驗直接提升此配方熟練等級">★ 公共池升級 (${needPool} XP)</button>`
-                    : '<span class="badge badge-ok">MAX</span>'
-                }
+                ${mastery.level >= 99 ? '<span class="badge badge-ok">MAX</span>' : `<span class="muted small-text">Lv.${mastery.level}</span>`}
               </div>
               <div class="progress-track progress-xs">
                 <div class="progress-fill fill-mastery" style="width:${mPct.toFixed(1)}%"></div>
@@ -1150,6 +1164,10 @@ export function mountApp(rootEl, store) {
       const lit = poolBonuses.ratio >= ms.threshold;
       return `<span class="milestone-chip ${lit ? 'milestone-active' : ''}" title="${escapeHtml(ms.desc)}">${lit ? '✓ ' : ''}${ms.label} ${escapeHtml(ms.desc)}</span>`;
     }).join('');
+
+    const safeMarginNote = poolBonuses.activeMilestone
+      ? `🛡️ 不掉 ${poolBonuses.activeMilestone.label} 里程碑可花：<strong>${poolBonuses.safeSpendableXp.toLocaleString()} XP</strong>`
+      : `尚未達 10% 里程碑（目前可用 ${poolAvailable.toLocaleString()} XP）`;
 
     return `
       <section class="panel-header">
@@ -1174,11 +1192,15 @@ export function mountApp(rootEl, store) {
         <div class="card mastery-pool-card">
           <div class="mastery-pool-head">
             <strong>✨ 熟練公共池</strong>
-            <span class="small-text muted">${poolAvailable.toLocaleString()} / ${poolBonuses.cap.toLocaleString()} XP (${poolPct}%)</span>
+            <div class="mastery-pool-head-right">
+              <span class="small-text muted">${poolAvailable.toLocaleString()} / ${poolBonuses.cap.toLocaleString()} XP (${poolPct}%)</span>
+              <button class="btn btn-xs btn-primary" data-action="open-mastery-modal" data-skill-id="${skillId}">✨ 分配公共池</button>
+            </div>
           </div>
           <div class="progress-track progress-sm">
             <div class="progress-fill fill-mastery" style="width:${poolPct.toFixed(1)}%"></div>
           </div>
+          <div class="small-text muted">${safeMarginNote}</div>
           <div class="milestone-chips">${milestonesHtml}</div>
         </div>
 
@@ -2243,12 +2265,18 @@ export function mountApp(rootEl, store) {
   function renderModals(snap) {
     const { state, uiState, offlineSummary, gameData } = snap;
     const pickerSlot = uiState.equipPickerSlot;
+    const masterySkillId = uiState.masteryModalSkillId;
+    const masterySkill = masterySkillId ? state.skills[masterySkillId] : null;
     const sig = [
       uiState.showOfflineModal,
       uiState.showSaveModal,
       pickerSlot || '',
       pickerSlot ? state.player.equipped[pickerSlot] || '' : '',
       pickerSlot ? Object.keys(state.inventory.equipmentInstances).length : 0,
+      masterySkillId || '',
+      uiState.masterySafeLock,
+      masterySkill ? Math.floor(masterySkill.masteryPoolXp || 0) : 0,
+      masterySkill ? JSON.stringify(masterySkill.mastery) : '',
       offlineSummary?.effectiveMs || 0,
       offlineSummary?.queueSteps?.length || 0,
     ].join('|');
@@ -2446,6 +2474,108 @@ export function mountApp(rootEl, store) {
             </div>
             ${currentHtml}
             <div class="picker-list">${listHtml}</div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (masterySkillId && masterySkill && SKILL_META[masterySkillId]) {
+      const meta = SKILL_META[masterySkillId];
+      const poolBonuses = getMasteryPoolBonuses(state, masterySkillId, gameData);
+      const poolAvailable = Math.floor(masterySkill.masteryPoolXp || 0);
+      const poolPct = Math.min(100, Number((poolBonuses.ratio * 100).toFixed(1)));
+      const safeLock = uiState.masterySafeLock !== false;
+      const recipes = getRecipesForSkill(gameData, masterySkillId);
+
+      const milestonesHtml = MASTERY_POOL_MILESTONES.map((ms) => {
+        const lit = poolBonuses.ratio >= ms.threshold;
+        return `<span class="milestone-chip ${lit ? 'milestone-active' : ''}" title="${escapeHtml(ms.desc)}">${lit ? '✓ ' : ''}${ms.label}</span>`;
+      }).join('');
+
+      const safeSummaryHtml = poolBonuses.activeMilestone
+        ? safeLock
+          ? `<div class="mastery-safe-banner safe-on">🛡️ 安全線保護開啟：不跌破 <strong>${poolBonuses.activeMilestone.label}</strong> 里程碑可花費 <strong>${poolBonuses.safeSpendableXp.toLocaleString()} XP</strong>（底線 ${poolBonuses.safeFloorXp.toLocaleString()} XP）</div>`
+          : `<div class="mastery-safe-banner safe-off">⚠️ 安全線保護已解除：總共可用 <strong>${poolAvailable.toLocaleString()} XP</strong>（跌破 <strong>${poolBonuses.activeMilestone.label}</strong> 里程碑前會再次詢問確認）</div>`
+        : `<div class="mastery-safe-banner safe-neutral">目前尚未達成 10% 里程碑，總共可用 <strong>${poolAvailable.toLocaleString()} XP</strong>。</div>`;
+
+      const buildSpendBtn = (recipe, mastery, step) => {
+        const info = calcMasteryLevelUpCost(mastery, step);
+        if (info.levelsToGain <= 0) return '';
+        const labelLv = info.levelsToGain === 1 ? '+1 級' : `+${info.levelsToGain} 級`;
+        const canAffordTotal = poolAvailable >= info.costXp;
+        const willDrop = Boolean(
+          poolBonuses.activeMilestone && poolAvailable - info.costXp < poolBonuses.safeFloorXp
+        );
+
+        if (!canAffordTotal) {
+          return `<button class="btn btn-xs btn-outline" disabled title="公共池餘額不足（需要 ${info.costXp.toLocaleString()} XP）">${labelLv} (${info.costXp.toLocaleString()})</button>`;
+        }
+        if (willDrop && safeLock) {
+          return `<button class="btn btn-xs btn-outline" disabled title="會跌破 ${poolBonuses.activeMilestone.label} 里程碑；取消勾選上方安全線保護才可花費">🔒 ${labelLv} (${info.costXp.toLocaleString()})</button>`;
+        }
+        if (willDrop && !safeLock) {
+          return `<button class="btn btn-xs btn-warn" data-action="spend-mastery" data-skill-id="${masterySkillId}" data-recipe-id="${recipe.id}" data-recipe-name="${escapeHtml(recipe.name)}" data-levels="${info.levelsToGain}" data-cost-xp="${info.costXp}" data-warn-drop="${poolBonuses.activeMilestone.label}" title="注意：此操作會跌破 ${poolBonuses.activeMilestone.label} 里程碑">⚠️ ${labelLv} (${info.costXp.toLocaleString()})</button>`;
+        }
+        return `<button class="btn btn-xs btn-primary" data-action="spend-mastery" data-skill-id="${masterySkillId}" data-recipe-id="${recipe.id}" data-levels="${info.levelsToGain}">${labelLv} (${info.costXp.toLocaleString()})</button>`;
+      };
+
+      const rowsHtml = recipes
+        .map((recipe) => {
+          const mastery = masterySkill.mastery[recipe.id] || { level: 1, xp: 0 };
+          const mNext = masteryXpForNextLevel(mastery.level);
+          const mPct = Math.min(100, (mastery.xp / mNext) * 100);
+          const layerTag = recipe.layerId === 'layer_2' ? '<span class="badge layer-tag">第 2 層</span>' : '';
+          return `
+            <div class="picker-item-row mastery-modal-row">
+              <div class="picker-item-main">
+                <div class="bag-item-head">
+                  <strong>${escapeHtml(recipe.name)}</strong>
+                  <div class="badge-group">
+                    ${layerTag}
+                    <span class="badge ${mastery.level >= 99 ? 'badge-ok' : ''}">熟練 Lv.${mastery.level}</span>
+                  </div>
+                </div>
+                <div class="small-text muted">熟練度 ${mastery.xp.toLocaleString()} / ${mNext.toLocaleString()}</div>
+                <div class="progress-track progress-xs">
+                  <div class="progress-fill fill-mastery" style="width:${mPct.toFixed(1)}%"></div>
+                </div>
+              </div>
+              <div class="picker-item-btns">
+                ${
+                  mastery.level >= 99
+                    ? '<span class="badge badge-ok">已滿級</span>'
+                    : `${buildSpendBtn(recipe, mastery, 1)}${buildSpendBtn(recipe, mastery, 5)}`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      modalRootEl.innerHTML = `
+        <div class="modal-backdrop" data-action="close-mastery-modal" data-backdrop-only="1">
+          <div class="modal-card picker-modal-card mastery-modal-card">
+            <div class="card-head">
+              <h3>✨ ${meta.icon} ${meta.name} — 分配熟練公共池</h3>
+              <button class="btn btn-xs btn-outline" data-action="close-mastery-modal">✕</button>
+            </div>
+            <div class="mastery-modal-pool-box">
+              <div class="mastery-pool-head">
+                <strong>公共池餘額：${poolAvailable.toLocaleString()} / ${poolBonuses.cap.toLocaleString()} XP</strong>
+                <span class="badge badge-ok">${poolPct}%</span>
+              </div>
+              <div class="progress-track progress-sm">
+                <div class="progress-fill fill-mastery" style="width:${poolPct.toFixed(1)}%"></div>
+              </div>
+              <div class="milestone-chips">${milestonesHtml}</div>
+              ${safeSummaryHtml}
+              <label class="control-check">
+                <input type="checkbox" ${safeLock ? 'checked' : ''} data-bind="mastery-safe-lock" />
+                <span>🛡️ 鎖定里程碑保護線（防止誤花導致跌破已解鎖加成）</span>
+              </label>
+            </div>
+            <div class="picker-list">${rowsHtml}</div>
           </div>
         </div>
       `;

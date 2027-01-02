@@ -30,6 +30,7 @@ import {
   getRecipeActionTimeMs,
   setPotionSlot,
   spendMasteryPoolOnRecipe,
+  calcMasteryLevelUpCost,
   expandInventoryCapacity,
   getBagExpandCost,
   sellDuplicateEquipment,
@@ -757,6 +758,55 @@ test('26. V0.2.1 裝備定位分化：生活加速裝備縮短動作耗時、苔
   assert.ok(copper.attackSpeedMs < magma.attackSpeedMs, '苔銅長劍應走高攻速定位');
   assert.ok(magma.attack > copper.attack, '熔岩重劍應走高攻破防定位');
 });
+
+test('27. V0.2.2 熟練公共池安全線保護與多級灌注（+1/+5）', () => {
+  const state = createInitialSaveState(1000);
+  const cap = getMasteryPoolCap('mining', gameData); // 4 配方 * 5000 = 20000
+  const floor25 = Math.ceil(cap * 0.25); // 5000
+
+  // 設定公共池為 25% 底線 + 300 XP（剛好只夠在安全線內升幾級）
+  state.skills.mining.masteryPoolXp = floor25 + 300;
+  const bonuses = getMasteryPoolBonuses(state, 'mining', gameData);
+  assert.equal(bonuses.activeMilestone.label, '25%');
+  assert.equal(bonuses.safeFloorXp, floor25);
+  assert.equal(bonuses.safeSpendableXp, 300);
+
+  // 升 1 級（Lv.1 -> Lv.2 需 77 XP <= 300）在安全線保護下應成功
+  const cost1 = calcMasteryLevelUpCost({ level: 1, xp: 0 }, 1);
+  assert.ok(cost1.costXp > 0 && cost1.costXp <= 300);
+  const safeRes = spendMasteryPoolOnRecipe(state, 'mining', 'mine_crude_iron', gameData, {
+    levels: 1,
+    respectSafeFloor: true,
+  });
+  assert.equal(safeRes.ok, true);
+  assert.equal(safeRes.newMasteryLevel, 2);
+  assert.equal(safeRes.droppedMilestone, null);
+
+  // 接著嘗試 +5 級（成本遠超剩餘安全餘額），安全線開啟時應被攔截
+  const cost5 = calcMasteryLevelUpCost(state.skills.mining.mastery.mine_crude_iron, 5);
+  assert.equal(cost5.levelsToGain, 5);
+  assert.ok(cost5.costXp > getMasteryPoolBonuses(state, 'mining', gameData).safeSpendableXp);
+
+  const blockedRes = spendMasteryPoolOnRecipe(state, 'mining', 'mine_crude_iron', gameData, {
+    levels: 5,
+    respectSafeFloor: true,
+  });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.reason, 'below_milestone');
+  assert.equal(blockedRes.droppedMilestone, '25%');
+  assert.equal(state.skills.mining.mastery.mine_crude_iron.level, 2, '被安全線攔截時不應扣池或升級');
+
+  // 解除安全線後允許升級並正確回報跌破 25% 里程碑
+  const forcedRes = spendMasteryPoolOnRecipe(state, 'mining', 'mine_crude_iron', gameData, {
+    levels: 5,
+    respectSafeFloor: false,
+  });
+  assert.equal(forcedRes.ok, true);
+  assert.equal(forcedRes.levelsGained, 5);
+  assert.equal(forcedRes.newMasteryLevel, 7);
+  assert.equal(forcedRes.droppedMilestone, '25%');
+});
+
 
 
 
