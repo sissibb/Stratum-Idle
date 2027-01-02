@@ -135,21 +135,23 @@ export function validateGameData(gameData) {
  * 瀏覽器端非同步載入靜態 JSON 資料並自動驗證。
  * @param {string} baseUrl
  */
-export async function loadGameDataBrowser(baseUrl = './data') {
+export async function loadGameDataBrowser(baseUrl = './data', version = '') {
+  const qs = version ? `?v=${encodeURIComponent(version)}` : '';
+  const opts = { cache: 'no-cache' };
   const [layers, items, recipes, monsters] = await Promise.all([
-    fetch(`${baseUrl}/layers.json`).then((r) => {
+    fetch(`${baseUrl}/layers.json${qs}`, opts).then((r) => {
       if (!r.ok) throw new Error(`無法載入 layers.json (${r.status})`);
       return r.json();
     }),
-    fetch(`${baseUrl}/items.json`).then((r) => {
+    fetch(`${baseUrl}/items.json${qs}`, opts).then((r) => {
       if (!r.ok) throw new Error(`無法載入 items.json (${r.status})`);
       return r.json();
     }),
-    fetch(`${baseUrl}/recipes.json`).then((r) => {
+    fetch(`${baseUrl}/recipes.json${qs}`, opts).then((r) => {
       if (!r.ok) throw new Error(`無法載入 recipes.json (${r.status})`);
       return r.json();
     }),
-    fetch(`${baseUrl}/monsters.json`).then((r) => {
+    fetch(`${baseUrl}/monsters.json${qs}`, opts).then((r) => {
       if (!r.ok) throw new Error(`無法載入 monsters.json (${r.status})`);
       return r.json();
     }),

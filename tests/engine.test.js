@@ -50,6 +50,8 @@ import {
   pruneUnknownItems,
 } from '../state/saveManager.js';
 import { computeEquipDiff } from '../ui/formatters.js';
+import { readFileSync } from 'node:fs';
+import { APP_VERSION, compareVersions, checkForRemoteUpdate, buildCacheBustedUrl } from '../version.js';
 
 const gameData = loadGameDataNode();
 
@@ -806,6 +808,47 @@ test('27. V0.2.2 熟練公共池安全線保護與多級灌注（+1/+5）', () =
   assert.equal(forcedRes.newMasteryLevel, 7);
   assert.equal(forcedRes.droppedMilestone, '25%');
 });
+
+test('28. V0.2.3 自動更新偵測：version.json 與 APP_VERSION 同步、版本比較、強制繞過快取網址', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../version.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, APP_VERSION, 'version.json 與 version.js 的 APP_VERSION 必須一致');
+
+  assert.ok(compareVersions('0.2.4', '0.2.3') > 0);
+  assert.ok(compareVersions('0.3.0', '0.2.9') > 0);
+  assert.equal(compareVersions('0.2.3', '0.2.3'), 0);
+  assert.ok(compareVersions('0.2.2', '0.2.3') < 0);
+
+  // 模擬遠端發現新版
+  let capturedUrl = '';
+  let capturedOpts = null;
+  const mockNewFetch = async (url, opts) => {
+    capturedUrl = url;
+    capturedOpts = opts;
+    return {
+      ok: true,
+      json: async () => ({ version: '0.3.0', notes: '第 3 層開放' }),
+    };
+  };
+  const updRes = await checkForRemoteUpdate(mockNewFetch, 12345);
+  assert.equal(capturedUrl, './version.json?t=12345');
+  assert.equal(capturedOpts?.cache, 'no-store');
+  assert.equal(updRes.ok, true);
+  assert.equal(updRes.hasUpdate, true);
+  assert.equal(updRes.remoteVersion, '0.3.0');
+
+  // 模擬遠端為同版本
+  const sameRes = await checkForRemoteUpdate(async () => ({
+    ok: true,
+    json: async () => ({ version: APP_VERSION }),
+  }));
+  assert.equal(sameRes.ok, true);
+  assert.equal(sameRes.hasUpdate, false);
+
+  // 組合帶版本與時間戳的強制重載網址
+  const nextUrl = buildCacheBustedUrl('https://sissibb.github.io/Stratum-Idle/', '0.3.0', 99999);
+  assert.equal(nextUrl, 'https://sissibb.github.io/Stratum-Idle/?v=0.3.0&t=99999');
+});
+
 
 
 

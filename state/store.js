@@ -85,6 +85,7 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     equipPickerSlot: null,
     masteryModalSkillId: null,
     masterySafeLock: true,
+    availableUpdate: null,
     showOfflineModal: Boolean(offlineSummary),
     showSaveModal: false,
   };
@@ -196,6 +197,39 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
 
     setMasterySafeLock(enabled) {
       uiState = { ...uiState, masterySafeLock: Boolean(enabled) };
+      notify();
+    },
+
+    setAvailableUpdate(updateInfo, { forceShow = false } = {}) {
+      if (!updateInfo?.version) return;
+      const prev = uiState.availableUpdate;
+      const sameVersion = prev?.version === updateInfo.version;
+      const dismissed = !forceShow && sameVersion ? Boolean(prev.dismissed) : false;
+      uiState = {
+        ...uiState,
+        availableUpdate: {
+          version: updateInfo.version,
+          notes: updateInfo.notes || '',
+          dismissed,
+        },
+      };
+      if (!sameVersion || forceShow) {
+        pushNotification(`🎉 發現新版本 V${updateInfo.version}！點選頂部橫幅即可存檔並更新。`, 'success');
+      }
+      notify();
+    },
+
+    dismissUpdateBanner() {
+      if (!uiState.availableUpdate) return;
+      uiState = {
+        ...uiState,
+        availableUpdate: { ...uiState.availableUpdate, dismissed: true },
+      };
+      notify();
+    },
+
+    pushToast(text, tone = 'info') {
+      pushNotification(text, tone);
       notify();
     },
 
