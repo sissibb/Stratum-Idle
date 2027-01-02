@@ -333,13 +333,14 @@ export function ensureLoadouts(state) {
       includeConsumables: true,
       foodItemId: null,
       potionItemId: null,
+      ammoItemId: null,
     }));
   }
   return state.player.loadouts;
 }
 
 /**
- * 將目前穿戴的 6 部位裝備（與口糧／秘藥）儲存至指定配裝套組
+ * 將目前穿戴的 6 部位裝備（與口糧／秘藥／彈藥）儲存至指定配裝套組
  */
 export function saveCurrentToLoadout(state, loadoutId, gameData) {
   const loadouts = ensureLoadouts(state);
@@ -359,6 +360,7 @@ export function saveCurrentToLoadout(state, loadoutId, gameData) {
   target.itemIds = nextItemIds;
   target.foodItemId = state.player.foodSlot?.itemId || null;
   target.potionItemId = state.player.potionSlot?.itemId || null;
+  target.ammoItemId = state.player.ammoSlot?.itemId || null;
   state.player.activeLoadoutId = loadoutId;
   return { ok: true, loadout: target };
 }
@@ -430,6 +432,12 @@ export function applyLoadout(state, loadoutId, gameData) {
     if ((state.player.potionSlot?.itemId || null) !== desiredPot) {
       setPotionSlot(state, desiredPot, gameData);
     }
+
+    if ('ammoItemId' in target) {
+      const desiredAmmo =
+        target.ammoItemId && gameData.items[target.ammoItemId]?.consumable?.ammo ? target.ammoItemId : null;
+      setAmmoSlot(state, desiredAmmo, gameData);
+    }
   }
 
   const derived = derivePlayerStats(state, gameData);
@@ -466,6 +474,7 @@ export function clearLoadout(state, loadoutId) {
   target.itemIds = { weapon: null, head: null, body: null, hands: null, feet: null, accessory: null };
   target.foodItemId = null;
   target.potionItemId = null;
+  target.ammoItemId = null;
   if (state.player.activeLoadoutId === loadoutId) {
     state.player.activeLoadoutId = null;
   }
@@ -585,6 +594,25 @@ export function setPotionSlot(state, itemId, gameData) {
     itemId,
     remainingCharges: state.player.potionSlot.remainingCharges,
   };
+}
+
+/**
+ * 設定或清除彈藥／符文槽（供遠程弓箭／魔法符文使用）
+ */
+export function setAmmoSlot(state, itemId, gameData) {
+  if (!state.player.ammoSlot) {
+    state.player.ammoSlot = { itemId: null };
+  }
+  if (!itemId) {
+    state.player.ammoSlot = { itemId: null };
+    return { ok: true, itemId: null };
+  }
+  const itemDef = gameData?.items?.[itemId];
+  if (!itemDef?.consumable?.ammo) {
+    return { ok: false, reason: 'not_ammo' };
+  }
+  state.player.ammoSlot = { itemId };
+  return { ok: true, itemId, style: itemDef.consumable.ammo.style };
 }
 
 /**

@@ -19,15 +19,21 @@ export const SLOT_LABELS = {
 export const CATEGORY_LABELS = {
   all: '全部',
   material: '素材',
-  consumable: '口糧／秘藥',
+  consumable: '口糧／秘藥／彈藥',
   equipment: '裝備',
 };
 
 export const RESIST_META = {
   heat: { name: '高溫抗性', icon: '🔥', note: '第 2 層硫磺熔洞門檻 25' },
   toxin: { name: '毒霧抗性', icon: '☠️', note: '減免毒霧屬性傷害' },
-  shock: { name: '雷蝕抗性', icon: '⚡', note: '第 3 層齒輪廢都門檻 30（V0.3）' },
-  void: { name: '虛空抗性', icon: '🌑', note: 'V0.4 深層裂隙預留' },
+  shock: { name: '雷蝕抗性', icon: '⚡', note: '第 3 層齒輪廢都門檻 30' },
+  void: { name: '虛空抗性', icon: '🌑', note: '第 4 層虛空裂隙門檻 35（V0.4）' },
+};
+
+export const COMBAT_STYLE_META = {
+  melee: { name: '近戰', icon: '⚔️', beats: '遠程', weakTo: '魔法' },
+  ranged: { name: '遠程', icon: '🏹', beats: '魔法', weakTo: '近戰' },
+  magic: { name: '魔法', icon: '🔮', beats: '近戰', weakTo: '遠程' },
 };
 
 export const POTION_SCOPE_LABELS = {
@@ -100,6 +106,10 @@ export function formatEquipStats(equipment = {}) {
   const stats = equipment.stats || equipment;
   const resists = equipment.hazardResist || {};
   const parts = [];
+  if (equipment.combatStyle && COMBAT_STYLE_META[equipment.combatStyle]) {
+    const sm = COMBAT_STYLE_META[equipment.combatStyle];
+    parts.push(`${sm.icon}${sm.name}`);
+  }
   if (stats.attack) parts.push(`攻 +${stats.attack}`);
   if (stats.defense) parts.push(`防 +${stats.defense}`);
   if (stats.maxHp) parts.push(`血 +${stats.maxHp}`);
@@ -196,6 +206,18 @@ export function formatPotionEffects(potion = {}) {
   return [parts.join(' ｜ '), scopeLabel && chargesLabel ? `(${scopeLabel}・${chargesLabel})` : '']
     .filter(Boolean)
     .join(' ');
+}
+
+export function formatAmmoStats(ammo = {}) {
+  const parts = [];
+  if (ammo.style && COMBAT_STYLE_META[ammo.style]) {
+    const sm = COMBAT_STYLE_META[ammo.style];
+    parts.push(`${sm.icon} ${sm.name}專用`);
+  }
+  if (ammo.attack) parts.push(`攻 +${ammo.attack}`);
+  if (ammo.accuracy) parts.push(`命中 ${formatPct(ammo.accuracy, true)}`);
+  if (ammo.critChance) parts.push(`暴擊 ${formatPct(ammo.critChance, true)}`);
+  return parts.join(' ｜ ') || '消耗彈藥';
 }
 
 export function escapeHtml(str) {

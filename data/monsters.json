@@ -4,6 +4,7 @@
     "layerId": "layer_1",
     "name": "苔蘚史萊姆",
     "isBoss": false,
+    "combatStyle": "melee",
     "damageType": "physical",
     "stats": { "maxHp": 60, "attack": 7, "defense": 2, "attackSpeedMs": 2600, "accuracy": 0.85, "evasion": 0.05 },
     "respawnTimeMs": 1500,
@@ -20,6 +21,7 @@
     "layerId": "layer_1",
     "name": "孢子甲蟲",
     "isBoss": false,
+    "combatStyle": "magic",
     "damageType": "toxin",
     "stats": { "maxHp": 110, "attack": 11, "defense": 4, "attackSpeedMs": 2500, "accuracy": 0.88, "evasion": 0.08 },
     "respawnTimeMs": 1800,
@@ -36,6 +38,7 @@
     "layerId": "layer_1",
     "name": "苔甲巨蟹",
     "isBoss": true,
+    "combatStyle": "melee",
     "damageType": "physical",
     "stats": { "maxHp": 280, "attack": 18, "defense": 6, "attackSpeedMs": 2800, "accuracy": 0.9, "evasion": 0.06 },
     "respawnTimeMs": 3000,
@@ -51,6 +54,7 @@
     "layerId": "layer_2",
     "name": "熔岩史萊姆",
     "isBoss": false,
+    "combatStyle": "magic",
     "damageType": "heat",
     "stats": { "maxHp": 260, "attack": 24, "defense": 8, "attackSpeedMs": 2500, "accuracy": 0.88, "evasion": 0.06 },
     "respawnTimeMs": 1800,
@@ -67,6 +71,7 @@
     "layerId": "layer_2",
     "name": "硫磺蜥蜴",
     "isBoss": false,
+    "combatStyle": "ranged",
     "damageType": "heat",
     "stats": { "maxHp": 420, "attack": 32, "defense": 12, "attackSpeedMs": 2300, "accuracy": 0.9, "evasion": 0.1 },
     "respawnTimeMs": 2000,
@@ -83,6 +88,7 @@
     "layerId": "layer_2",
     "name": "炎核巨像",
     "isBoss": true,
+    "combatStyle": "melee",
     "damageType": "heat",
     "stats": { "maxHp": 850, "attack": 44, "defense": 18, "attackSpeedMs": 2700, "accuracy": 0.92, "evasion": 0.08 },
     "respawnTimeMs": 3200,
@@ -92,6 +98,57 @@
       { "itemId": "mat_pyro_core", "minQty": 2, "maxQty": 3, "chance": 1.0 },
       { "itemId": "ore_magma_iron", "minQty": 2, "maxQty": 4, "chance": 0.8 },
       { "itemId": "eq_pyro_signet", "minQty": 1, "maxQty": 1, "chance": 0.25 }
+    ]
+  },
+  "mon_clockwork_scout": {
+    "id": "mon_clockwork_scout",
+    "layerId": "layer_3",
+    "name": "發條斥候",
+    "isBoss": false,
+    "combatStyle": "ranged",
+    "damageType": "shock",
+    "stats": { "maxHp": 720, "attack": 52, "defense": 20, "attackSpeedMs": 2100, "accuracy": 0.91, "evasion": 0.14 },
+    "respawnTimeMs": 2000,
+    "combatXp": 280,
+    "goldRange": [65, 110],
+    "drops": [
+      { "itemId": "mat_gear_part", "minQty": 1, "maxQty": 2, "chance": 0.7 },
+      { "itemId": "mat_insulated_vine", "minQty": 1, "maxQty": 2, "chance": 0.5 },
+      { "itemId": "ore_volt_copper", "minQty": 1, "maxQty": 2, "chance": 0.45 }
+    ]
+  },
+  "mon_arc_sentinel": {
+    "id": "mon_arc_sentinel",
+    "layerId": "layer_3",
+    "name": "電弧哨兵",
+    "isBoss": false,
+    "combatStyle": "magic",
+    "damageType": "shock",
+    "stats": { "maxHp": 1050, "attack": 64, "defense": 24, "attackSpeedMs": 2400, "accuracy": 0.93, "evasion": 0.1 },
+    "respawnTimeMs": 2200,
+    "combatXp": 410,
+    "goldRange": [95, 155],
+    "drops": [
+      { "itemId": "mat_gear_part", "minQty": 1, "maxQty": 2, "chance": 0.6 },
+      { "itemId": "mat_power_core", "minQty": 1, "maxQty": 1, "chance": 0.35 },
+      { "itemId": "mat_overload_moss", "minQty": 1, "maxQty": 2, "chance": 0.55 }
+    ]
+  },
+  "boss_overclock_titan": {
+    "id": "boss_overclock_titan",
+    "layerId": "layer_3",
+    "name": "超頻巨機",
+    "isBoss": true,
+    "combatStyle": "melee",
+    "damageType": "shock",
+    "stats": { "maxHp": 2100, "attack": 82, "defense": 40, "attackSpeedMs": 2600, "accuracy": 0.94, "evasion": 0.08 },
+    "respawnTimeMs": 3500,
+    "combatXp": 980,
+    "goldRange": [280, 420],
+    "drops": [
+      { "itemId": "mat_precision_core", "minQty": 1, "maxQty": 2, "chance": 1.0 },
+      { "itemId": "mat_power_core", "minQty": 1, "maxQty": 2, "chance": 0.85 },
+      { "itemId": "eq_clockwork_emblem", "minQty": 1, "maxQty": 1, "chance": 0.25 }
     ]
   }
 }

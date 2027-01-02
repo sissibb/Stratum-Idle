@@ -4,6 +4,69 @@ export const MASTERY_POOL_RATIO = 0.25;
 export const MASTERY_POOL_PER_RECIPE = 5000;
 export const BASE_UNARMED_SPEED_MS = 2400;
 export const RESIST_TYPES = ['heat', 'toxin', 'shock', 'void'];
+export const COMBAT_STYLES = ['melee', 'ranged', 'magic'];
+export const COMBAT_TRIANGLE_ADV_DMG = 1.2;
+export const COMBAT_TRIANGLE_ADV_TAKEN = 0.85;
+export const COMBAT_TRIANGLE_DIS_DMG = 0.85;
+export const COMBAT_TRIANGLE_DIS_TAKEN = 1.15;
+export const MAGIC_DEFENSE_IGNORE = 0.3;
+
+const STYLE_BEATS = {
+  melee: 'ranged',
+  ranged: 'magic',
+  magic: 'melee',
+};
+
+/**
+ * 戰鬥三角剋制倍率（近戰 > 遠程 > 魔法 > 近戰）
+ * @returns {{ relation: 'advantage'|'disadvantage'|'neutral', dmgDealtMult: number, dmgTakenMult: number }}
+ */
+export function getCombatTriangleMod(playerStyle = 'melee', enemyStyle = 'melee') {
+  const p = COMBAT_STYLES.includes(playerStyle) ? playerStyle : 'melee';
+  const e = COMBAT_STYLES.includes(enemyStyle) ? enemyStyle : 'melee';
+  if (STYLE_BEATS[p] === e) {
+    return {
+      relation: 'advantage',
+      dmgDealtMult: COMBAT_TRIANGLE_ADV_DMG,
+      dmgTakenMult: COMBAT_TRIANGLE_ADV_TAKEN,
+    };
+  }
+  if (STYLE_BEATS[e] === p) {
+    return {
+      relation: 'disadvantage',
+      dmgDealtMult: COMBAT_TRIANGLE_DIS_DMG,
+      dmgTakenMult: COMBAT_TRIANGLE_DIS_TAKEN,
+    };
+  }
+  return { relation: 'neutral', dmgDealtMult: 1.0, dmgTakenMult: 1.0 };
+}
+
+/**
+ * 取得玩家目前戰鬥風格（由穿戴武器決定，空手預設近戰）
+ */
+export function getPlayerCombatStyle(state, gameData) {
+  const weaponUid = state?.player?.equipped?.weapon;
+  if (!weaponUid || !gameData?.items) return 'melee';
+  const inst = state?.inventory?.equipmentInstances?.[weaponUid];
+  if (!inst) return 'melee';
+  const style = gameData.items[inst.itemId]?.equipment?.combatStyle;
+  return COMBAT_STYLES.includes(style) ? style : 'melee';
+}
+
+/**
+ * 取得目前與戰鬥風格相容且有庫存的彈藥／符文定義
+ */
+export function getActiveAmmoDef(state, gameData, combatStyle = null) {
+  const style = combatStyle || getPlayerCombatStyle(state, gameData);
+  if (style !== 'ranged' && style !== 'magic') return null;
+  const itemId = state?.player?.ammoSlot?.itemId;
+  if (!itemId || !gameData?.items) return null;
+  const itemDef = gameData.items[itemId];
+  const ammo = itemDef?.consumable?.ammo;
+  if (!ammo || ammo.style !== style) return null;
+  if ((state?.inventory?.stackables?.[itemId] || 0) <= 0) return null;
+  return itemDef;
+}
 
 export const MASTERY_POOL_MILESTONES = [
   { threshold: 0.1, label: '10%', desc: '動作速度額外 -5%' },
@@ -102,6 +165,25 @@ export function calcMitigatedDamage(attack, defense, damageType = 'physical', ha
   const resistPts = Math.max(0, hazardResist?.[damageType] || 0);
   const resistReduction = Math.min(0.75, resistPts * 0.01);
   return Math.max(1, Math.floor(baseDmg * (1 - resistReduction)));
+}
+
+/**
+ * 含戰鬥三角倍率與魔法 30% 穿防的單擊傷害計算
+ */
+export function calcCombatHitDamage(
+  attack,
+  defense,
+  {
+    attackerStyle = 'melee',
+    damageType = 'physical',
+    hazardResist = {},
+    triangleMultiplier = 1.0,
+  } = {}
+) {
+  const effectiveDefense =
+    attackerStyle === 'magic' ? Math.floor(Math.max(0, defense) * (1 - MAGIC_DEFENSE_IGNORE)) : Math.max(0, defense);
+  const baseDmg = calcMitigatedDamage(attack, effectiveDefense, damageType, hazardResist);
+  return Math.max(1, Math.round(baseDmg * triangleMultiplier));
 }
 
 export function calcEffectiveHitChance(attackerAccuracy = 0.8, defenderEvasion = 0) {
@@ -235,12 +317,26 @@ export function derivePlayerStats(state, gameData) {
     }
   }
 
+  const combatStyle = getPlayerCombatStyle(state, gameData);
+  const requiresAmmo = combatStyle === 'ranged' || combatStyle === 'magic';
+  const ammoDef = getActiveAmmoDef(state, gameData, combatStyle);
+  const ammoStats = ammoDef?.consumable?.ammo || {};
+  const ammoAttack = ammoStats.attack || 0;
+  const ammoAccuracy = ammoStats.accuracy || 0;
+  const ammoCritChance = ammoStats.critChance || 0;
+
   const maxHp = baseMaxHp + gearMaxHp + potionMaxHp;
-  const attack = baseAttack + gearAttack + potionAttack;
+  const attack = baseAttack + gearAttack + potionAttack + ammoAttack;
   const defense = baseDefense + gearDefense + potionDefense;
-  const accuracy = Math.max(0.15, Math.min(0.98, Number((baseAccuracy + gearAccuracy + potionAccuracy).toFixed(4))));
+  const accuracy = Math.max(
+    0.15,
+    Math.min(0.98, Number((baseAccuracy + gearAccuracy + potionAccuracy + ammoAccuracy).toFixed(4)))
+  );
   const evasion = Math.max(0, Math.min(0.6, Number((baseEvasion + gearEvasion + potionEvasion).toFixed(4))));
-  const critChance = Math.max(0, Math.min(0.6, Number((baseCritChance + gearCritChance + potionCritChance).toFixed(4))));
+  const critChance = Math.max(
+    0,
+    Math.min(0.6, Number((baseCritChance + gearCritChance + potionCritChance + ammoCritChance).toFixed(4)))
+  );
   const skillSpeedBonus = Math.max(0, Math.min(0.5, Number(gearSkillSpeedBonus.toFixed(4))));
   const defenseMitigation = Math.floor(0.5 * defense);
 
@@ -256,6 +352,10 @@ export function derivePlayerStats(state, gameData) {
     critMultiplier,
     skillSpeedBonus,
     hazardResist,
+    combatStyle,
+    requiresAmmo,
+    activeAmmoId: ammoDef?.id || null,
+    ammoReady: !requiresAmmo || Boolean(ammoDef),
     activePotionId: potDef?.id || null,
     breakdown: {
       baseMaxHp,
@@ -264,18 +364,21 @@ export function derivePlayerStats(state, gameData) {
       baseAttack,
       gearAttack,
       potionAttack,
+      ammoAttack,
       baseDefense,
       gearDefense,
       potionDefense,
       baseAccuracy,
       gearAccuracy,
       potionAccuracy,
+      ammoAccuracy,
       baseEvasion,
       gearEvasion,
       potionEvasion,
       baseCritChance,
       gearCritChance,
       potionCritChance,
+      ammoCritChance,
       gearSkillSpeedBonus: skillSpeedBonus,
     },
   };

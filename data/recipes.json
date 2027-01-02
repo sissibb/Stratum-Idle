@@ -480,5 +480,397 @@
       { "itemId": "ore_sulfur_crystal", "qty": 2 }
     ],
     "outputs": [{ "itemId": "pot_flame_elixir", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_moss_bow": {
+    "id": "smith_moss_bow",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "製作苔木短弓",
+    "reqLevel": 3,
+    "baseTimeMs": 4000,
+    "xp": 54,
+    "masteryXp": 28,
+    "inputs": [
+      { "itemId": "wood_moss", "qty": 4 },
+      { "itemId": "ore_crude_iron", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_moss_bow", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_glow_staff": {
+    "id": "smith_glow_staff",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "製作微光法杖",
+    "reqLevel": 4,
+    "baseTimeMs": 4200,
+    "xp": 62,
+    "masteryXp": 30,
+    "inputs": [
+      { "itemId": "wood_moss", "qty": 3 },
+      { "itemId": "mat_glow_shroom", "qty": 4 },
+      { "itemId": "ore_moss_copper", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "eq_glow_staff", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_iron_arrow": {
+    "id": "smith_iron_arrow",
+    "skillId": "smithing",
+    "layerId": "layer_1",
+    "name": "打造粗鐵箭矢",
+    "reqLevel": 2,
+    "baseTimeMs": 2600,
+    "xp": 28,
+    "masteryXp": 16,
+    "inputs": [
+      { "itemId": "ore_crude_iron", "qty": 1 },
+      { "itemId": "wood_moss", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "ammo_iron_arrow", "qty": 15, "chance": 1.0 }]
+  },
+  "alch_moss_rune": {
+    "id": "alch_moss_rune",
+    "skillId": "alchemy",
+    "layerId": "layer_1",
+    "name": "凝鍊微光符文石",
+    "reqLevel": 2,
+    "baseTimeMs": 2800,
+    "xp": 30,
+    "masteryXp": 18,
+    "inputs": [
+      { "itemId": "mat_glow_shroom", "qty": 2 },
+      { "itemId": "mat_slime_gel", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "rune_moss_shard", "qty": 15, "chance": 1.0 }]
+  },
+  "smith_sulfur_bow": {
+    "id": "smith_sulfur_bow",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "製作硫磺強弓",
+    "reqLevel": 9,
+    "baseTimeMs": 5000,
+    "xp": 155,
+    "masteryXp": 54,
+    "inputs": [
+      { "itemId": "ore_sulfur_crystal", "qty": 5 },
+      { "itemId": "mat_ember_moss", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_sulfur_bow", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_magma_staff": {
+    "id": "smith_magma_staff",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "製作熔岩法杖",
+    "reqLevel": 10,
+    "baseTimeMs": 5200,
+    "xp": 170,
+    "masteryXp": 58,
+    "inputs": [
+      { "itemId": "ore_magma_iron", "qty": 4 },
+      { "itemId": "mat_ash_herb", "qty": 4 },
+      { "itemId": "ore_sulfur_crystal", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_magma_staff", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_sulfur_arrow": {
+    "id": "smith_sulfur_arrow",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "打造硫鋼箭矢",
+    "reqLevel": 7,
+    "baseTimeMs": 3000,
+    "xp": 72,
+    "masteryXp": 30,
+    "inputs": [
+      { "itemId": "ore_sulfur_crystal", "qty": 1 },
+      { "itemId": "mat_ember_moss", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "ammo_sulfur_arrow", "qty": 20, "chance": 1.0 }]
+  },
+  "alch_ember_rune": {
+    "id": "alch_ember_rune",
+    "skillId": "alchemy",
+    "layerId": "layer_2",
+    "name": "凝鍊熾炎符文石",
+    "reqLevel": 7,
+    "baseTimeMs": 3200,
+    "xp": 76,
+    "masteryXp": 32,
+    "inputs": [
+      { "itemId": "mat_ash_herb", "qty": 2 },
+      { "itemId": "ore_sulfur_crystal", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "rune_ember_stone", "qty": 20, "chance": 1.0 }]
+  },
+  "mine_volt_copper": {
+    "id": "mine_volt_copper",
+    "skillId": "mining",
+    "layerId": "layer_3",
+    "name": "開採雷銅礦脈",
+    "reqLevel": 13,
+    "baseTimeMs": 4200,
+    "xp": 95,
+    "masteryXp": 38,
+    "inputs": [],
+    "outputs": [{ "itemId": "ore_volt_copper", "qty": 1, "chance": 1.0 }]
+  },
+  "mine_mithril_gear": {
+    "id": "mine_mithril_gear",
+    "skillId": "mining",
+    "layerId": "layer_3",
+    "name": "開採秘銀齒輪礦",
+    "reqLevel": 16,
+    "baseTimeMs": 4800,
+    "xp": 135,
+    "masteryXp": 48,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "ore_mithril_gear", "qty": 1, "chance": 1.0 },
+      { "itemId": "ore_volt_copper", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "forage_insulated_vine": {
+    "id": "forage_insulated_vine",
+    "skillId": "foraging",
+    "layerId": "layer_3",
+    "name": "採集絕緣膠藤",
+    "reqLevel": 13,
+    "baseTimeMs": 4000,
+    "xp": 92,
+    "masteryXp": 36,
+    "inputs": [],
+    "outputs": [{ "itemId": "mat_insulated_vine", "qty": 1, "chance": 1.0 }]
+  },
+  "forage_overload_moss": {
+    "id": "forage_overload_moss",
+    "skillId": "foraging",
+    "layerId": "layer_3",
+    "name": "採集過載晶苔",
+    "reqLevel": 16,
+    "baseTimeMs": 4500,
+    "xp": 128,
+    "masteryXp": 46,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "mat_overload_moss", "qty": 1, "chance": 1.0 },
+      { "itemId": "mat_insulated_vine", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "smith_volt_bolt": {
+    "id": "smith_volt_bolt",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "打造雷銅弩箭",
+    "reqLevel": 13,
+    "baseTimeMs": 3200,
+    "xp": 120,
+    "masteryXp": 44,
+    "inputs": [
+      { "itemId": "ore_volt_copper", "qty": 1 },
+      { "itemId": "mat_insulated_vine", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "ammo_volt_bolt", "qty": 20, "chance": 1.0 }]
+  },
+  "smith_insulated_helm": {
+    "id": "smith_insulated_helm",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造絕緣頭盔",
+    "reqLevel": 13,
+    "baseTimeMs": 5400,
+    "xp": 215,
+    "masteryXp": 66,
+    "inputs": [
+      { "itemId": "ore_volt_copper", "qty": 5 },
+      { "itemId": "mat_insulated_vine", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_insulated_helm", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_artisan_gloves": {
+    "id": "smith_artisan_gloves",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造精密工匠手套",
+    "reqLevel": 14,
+    "baseTimeMs": 5400,
+    "xp": 235,
+    "masteryXp": 70,
+    "inputs": [
+      { "itemId": "ore_volt_copper", "qty": 4 },
+      { "itemId": "mat_gear_part", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_artisan_gloves", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_maglev_boots": {
+    "id": "smith_maglev_boots",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造磁浮戰靴",
+    "reqLevel": 15,
+    "baseTimeMs": 5600,
+    "xp": 260,
+    "masteryXp": 74,
+    "inputs": [
+      { "itemId": "ore_mithril_gear", "qty": 4 },
+      { "itemId": "mat_insulated_vine", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_maglev_boots", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_gear_crossbow": {
+    "id": "smith_gear_crossbow",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "組裝齒輪連弩",
+    "reqLevel": 16,
+    "baseTimeMs": 5800,
+    "xp": 310,
+    "masteryXp": 82,
+    "inputs": [
+      { "itemId": "ore_mithril_gear", "qty": 5 },
+      { "itemId": "mat_gear_part", "qty": 4 },
+      { "itemId": "mat_insulated_vine", "qty": 3 }
+    ],
+    "outputs": [{ "itemId": "eq_gear_crossbow", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_arc_staff": {
+    "id": "smith_arc_staff",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造電弧法杖",
+    "reqLevel": 16,
+    "baseTimeMs": 5800,
+    "xp": 320,
+    "masteryXp": 84,
+    "inputs": [
+      { "itemId": "ore_mithril_gear", "qty": 4 },
+      { "itemId": "mat_overload_moss", "qty": 5 },
+      { "itemId": "mat_power_core", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "eq_arc_staff", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_thunder_hammer": {
+    "id": "smith_thunder_hammer",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造雷霆戰錘",
+    "reqLevel": 17,
+    "baseTimeMs": 6000,
+    "xp": 340,
+    "masteryXp": 88,
+    "inputs": [
+      { "itemId": "ore_mithril_gear", "qty": 6 },
+      { "itemId": "ore_volt_copper", "qty": 5 },
+      { "itemId": "mat_power_core", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "eq_thunder_hammer", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_gear_armor": {
+    "id": "smith_gear_armor",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鍛造齒輪機甲",
+    "reqLevel": 18,
+    "baseTimeMs": 6400,
+    "xp": 390,
+    "masteryXp": 96,
+    "inputs": [
+      { "itemId": "ore_mithril_gear", "qty": 8 },
+      { "itemId": "mat_gear_part", "qty": 5 }
+    ],
+    "outputs": [{ "itemId": "eq_gear_armor", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_clockwork_emblem": {
+    "id": "smith_clockwork_emblem",
+    "skillId": "smithing",
+    "layerId": "layer_3",
+    "name": "鑄造發條核心徽章",
+    "reqLevel": 19,
+    "baseTimeMs": 6600,
+    "xp": 460,
+    "masteryXp": 110,
+    "inputs": [
+      { "itemId": "mat_precision_core", "qty": 2 },
+      { "itemId": "ore_mithril_gear", "qty": 5 }
+    ],
+    "outputs": [{ "itemId": "eq_clockwork_emblem", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_volt_soup": {
+    "id": "cook_volt_soup",
+    "skillId": "cooking",
+    "layerId": "layer_3",
+    "name": "熬煮充能菌菇湯",
+    "reqLevel": 13,
+    "baseTimeMs": 4200,
+    "xp": 140,
+    "masteryXp": 48,
+    "inputs": [
+      { "itemId": "mat_overload_moss", "qty": 2 },
+      { "itemId": "mat_insulated_vine", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "food_volt_soup", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_gear_steak": {
+    "id": "cook_gear_steak",
+    "skillId": "cooking",
+    "layerId": "layer_3",
+    "name": "烹製齒輪燉肉排",
+    "reqLevel": 16,
+    "baseTimeMs": 4600,
+    "xp": 195,
+    "masteryXp": 62,
+    "inputs": [
+      { "itemId": "mat_power_core", "qty": 1 },
+      { "itemId": "mat_overload_moss", "qty": 2 },
+      { "itemId": "mat_insulated_vine", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "food_gear_steak", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_arc_rune": {
+    "id": "alch_arc_rune",
+    "skillId": "alchemy",
+    "layerId": "layer_3",
+    "name": "凝鍊電弧符文石",
+    "reqLevel": 13,
+    "baseTimeMs": 3400,
+    "xp": 125,
+    "masteryXp": 46,
+    "inputs": [
+      { "itemId": "mat_overload_moss", "qty": 2 },
+      { "itemId": "ore_volt_copper", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "rune_arc_core", "qty": 20, "chance": 1.0 }]
+  },
+  "alch_shock_ward": {
+    "id": "alch_shock_ward",
+    "skillId": "alchemy",
+    "layerId": "layer_3",
+    "name": "調配抗雷秘藥",
+    "reqLevel": 13,
+    "baseTimeMs": 4400,
+    "xp": 150,
+    "masteryXp": 52,
+    "inputs": [
+      { "itemId": "mat_insulated_vine", "qty": 2 },
+      { "itemId": "ore_volt_copper", "qty": 2 },
+      { "itemId": "mat_slime_gel", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "pot_shock_ward", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_overclock_elixir": {
+    "id": "alch_overclock_elixir",
+    "skillId": "alchemy",
+    "layerId": "layer_3",
+    "name": "煉製超頻秘藥",
+    "reqLevel": 17,
+    "baseTimeMs": 5200,
+    "xp": 260,
+    "masteryXp": 80,
+    "inputs": [
+      { "itemId": "mat_precision_core", "qty": 1 },
+      { "itemId": "mat_overload_moss", "qty": 3 },
+      { "itemId": "ore_mithril_gear", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "pot_overclock_elixir", "qty": 1, "chance": 1.0 }]
   }
 }

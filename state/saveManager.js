@@ -20,7 +20,27 @@ function createDefaultLoadouts() {
     includeConsumables: true,
     foodItemId: null,
     potionItemId: null,
+    ammoItemId: null,
   }));
+}
+
+function createDefaultGolem() {
+  return {
+    unlocked: false,
+    level: 0,
+    activeAction: {
+      type: 'idle',
+      skillId: null,
+      recipeId: null,
+      progressMs: 0,
+    },
+    actionQueue: {
+      items: [],
+      loop: false,
+      activeItemId: null,
+      nextQueueUid: 1,
+    },
+  };
 }
 
 /**
@@ -65,6 +85,7 @@ export function createInitialSaveState(nowMs = Date.now()) {
       },
       foodSlot: { itemId: null, autoEatThreshold: 0.4 },
       potionSlot: { itemId: null, remainingCharges: 0 },
+      ammoSlot: { itemId: null },
       activeLoadoutId: null,
       loadouts: createDefaultLoadouts(),
     },
@@ -82,6 +103,7 @@ export function createInitialSaveState(nowMs = Date.now()) {
       activeItemId: null,
       items: [],
     },
+    golem: createDefaultGolem(),
     golems: [],
     settings: {
       offlineCapHours: 24,
@@ -148,6 +170,7 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
 
   const rawFood = rawPlayer.foodSlot && typeof rawPlayer.foodSlot === 'object' ? rawPlayer.foodSlot : {};
   const rawPotion = rawPlayer.potionSlot && typeof rawPlayer.potionSlot === 'object' ? rawPlayer.potionSlot : {};
+  const rawAmmo = rawPlayer.ammoSlot && typeof rawPlayer.ammoSlot === 'object' ? rawPlayer.ammoSlot : {};
   const rawCombat = rawAction.combatState && typeof rawAction.combatState === 'object' ? rawAction.combatState : null;
   const actionType = ['idle', 'skill', 'combat'].includes(rawAction.type) ? rawAction.type : 'idle';
 
@@ -190,6 +213,49 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
   const activeQueueItemId =
     actionType === 'skill' && rawActiveQId && seenQueueIds.has(rawActiveQId) ? rawActiveQId : null;
 
+  // 遷移魔偶工匠狀態與獨立佇列（V0.3）
+  const rawGolem = raw.golem && typeof raw.golem === 'object' ? raw.golem : {};
+  const golemLevel = clamp(nonNegInt(rawGolem.level, 0), 0, 6);
+  const golemUnlocked = golemLevel >= 1;
+  const rawGolemAct = rawGolem.activeAction && typeof rawGolem.activeAction === 'object' ? rawGolem.activeAction : {};
+  const golemActType = golemUnlocked && rawGolemAct.type === 'skill' ? 'skill' : 'idle';
+  const rawGolemQ = rawGolem.actionQueue && typeof rawGolem.actionQueue === 'object' ? rawGolem.actionQueue : {};
+  const golemQItems = [];
+  const seenGolemQIds = new Set();
+  let maxGolemQNum = 0;
+  if (Array.isArray(rawGolemQ.items)) {
+    for (const entry of rawGolemQ.items) {
+      if (golemQItems.length >= 20) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const skillId = stringOrNull(entry.skillId);
+      const recipeId = stringOrNull(entry.recipeId);
+      if (!skillId || !recipeId || skillId === 'combat') continue;
+      let id = stringOrNull(entry.id);
+      if (!id || seenGolemQIds.has(id)) {
+        id = `gq_${++maxGolemQNum}`;
+      }
+      const m = /^gq_(\d+)$/.exec(id);
+      if (m) maxGolemQNum = Math.max(maxGolemQNum, Number(m[1]));
+      seenGolemQIds.add(id);
+      const mode = validModes.includes(entry.mode) ? entry.mode : 'count';
+      const targetCount = mode === 'count' ? clamp(nonNegInt(entry.targetCount, 1) || 1, 1, 999999) : null;
+      golemQItems.push({
+        id,
+        skillId,
+        recipeId,
+        mode,
+        targetCount,
+        completedCount: nonNegInt(entry.completedCount, 0),
+        status: ['pending', 'running', 'completed', 'skipped'].includes(entry.status) ? entry.status : 'pending',
+        lastError: stringOrNull(entry.lastError),
+      });
+    }
+  }
+  const nextGolemQUid = Math.max(nonNegInt(rawGolemQ.nextQueueUid, 1), maxGolemQNum + 1, 1);
+  const rawActiveGolemQId = stringOrNull(rawGolemQ.activeItemId);
+  const activeGolemQId =
+    golemActType === 'skill' && rawActiveGolemQId && seenGolemQIds.has(rawActiveGolemQId) ? rawActiveGolemQId : null;
+
   const rawLoadouts = Array.isArray(rawPlayer.loadouts) ? rawPlayer.loadouts : [];
   const defaultLoadouts = createDefaultLoadouts();
   const loadouts = defaultLoadouts.map((def, idx) => {
@@ -212,6 +278,7 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
       includeConsumables: src.includeConsumables !== false,
       foodItemId: stringOrNull(src.foodItemId),
       potionItemId: stringOrNull(src.potionItemId),
+      ammoItemId: stringOrNull(src.ammoItemId),
     };
   });
   const rawActiveLoadoutId = stringOrNull(rawPlayer.activeLoadoutId);
@@ -247,6 +314,9 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
         itemId: stringOrNull(rawPotion.itemId),
         remainingCharges: nonNegInt(rawPotion.remainingCharges, 0),
       },
+      ammoSlot: {
+        itemId: stringOrNull(rawAmmo.itemId),
+      },
       activeLoadoutId,
       loadouts,
     },
@@ -272,6 +342,22 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
       loop: rawQueue.loop === true,
       activeItemId: activeQueueItemId,
       items: queueItems,
+    },
+    golem: {
+      unlocked: golemUnlocked,
+      level: golemLevel,
+      activeAction: {
+        type: golemActType,
+        skillId: golemActType === 'skill' ? stringOrNull(rawGolemAct.skillId) : null,
+        recipeId: golemActType === 'skill' ? stringOrNull(rawGolemAct.recipeId) : null,
+        progressMs: golemActType === 'skill' ? nonNegInt(rawGolemAct.progressMs, 0) : 0,
+      },
+      actionQueue: {
+        items: golemQItems,
+        loop: rawGolemQ.loop === true,
+        activeItemId: activeGolemQId,
+        nextQueueUid: nextGolemQUid,
+      },
     },
     golems: Array.isArray(raw.golems) ? raw.golems.filter((g) => g && typeof g === 'object') : [],
     settings: {
@@ -329,6 +415,9 @@ export function pruneUnknownItems(state, gameData) {
   if (state.player.potionSlot?.itemId && !gameData.items[state.player.potionSlot.itemId]?.consumable?.potion) {
     state.player.potionSlot = { itemId: null, remainingCharges: 0 };
   }
+  if (state.player.ammoSlot?.itemId && !gameData.items[state.player.ammoSlot.itemId]?.consumable?.ammo) {
+    state.player.ammoSlot = { itemId: null };
+  }
   if (Array.isArray(state.player.loadouts)) {
     for (const loadout of state.player.loadouts) {
       for (const slot of EQUIP_SLOTS) {
@@ -350,6 +439,9 @@ export function pruneUnknownItems(state, gameData) {
       if (loadout.potionItemId && !gameData.items[loadout.potionItemId]?.consumable?.potion) {
         loadout.potionItemId = null;
       }
+      if (loadout.ammoItemId && !gameData.items[loadout.ammoItemId]?.consumable?.ammo) {
+        loadout.ammoItemId = null;
+      }
     }
   }
   if (state.actionQueue && Array.isArray(state.actionQueue.items) && gameData.recipes) {
@@ -362,6 +454,26 @@ export function pruneUnknownItems(state, gameData) {
       !state.actionQueue.items.some((q) => q.id === state.actionQueue.activeItemId)
     ) {
       state.actionQueue.activeItemId = null;
+    }
+  }
+  if (state.golem && gameData.recipes) {
+    if (state.golem.activeAction?.type === 'skill') {
+      const gr = gameData.recipes[state.golem.activeAction.recipeId];
+      if (!gr || gr.skillId !== state.golem.activeAction.skillId) {
+        state.golem.activeAction = { type: 'idle', skillId: null, recipeId: null, progressMs: 0 };
+      }
+    }
+    if (Array.isArray(state.golem.actionQueue?.items)) {
+      state.golem.actionQueue.items = state.golem.actionQueue.items.filter((q) => {
+        const r = gameData.recipes[q.recipeId];
+        return Boolean(r && r.skillId === q.skillId);
+      });
+      if (
+        state.golem.actionQueue.activeItemId &&
+        !state.golem.actionQueue.items.some((q) => q.id === state.golem.actionQueue.activeItemId)
+      ) {
+        state.golem.actionQueue.activeItemId = null;
+      }
     }
   }
   return state;

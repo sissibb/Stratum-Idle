@@ -1,6 +1,6 @@
 import {
-  calcHitDamage,
-  calcMitigatedDamage,
+  calcCombatHitDamage,
+  getCombatTriangleMod,
   calcEffectiveHitChance,
   calcLayerHazardDps,
   derivePlayerStats,
@@ -14,6 +14,13 @@ import {
   consumePotionCharges,
   stopAction,
 } from './actionRunner.js';
+
+const HAZARD_LABELS = {
+  heat: '🔥 層界高溫灼燒',
+  toxin: '☣️ 層界劇毒侵蝕',
+  shock: '⚡ 層界高壓感電',
+  void: '🌌 層界虛空侵蝕',
+};
 
 export function checkLayerUnlocks(state, gameData) {
   const newlyUnlocked = [];
@@ -65,11 +72,15 @@ export function startCombat(state, monsterId, gameData) {
     return { ok: false, reason: 'layer_locked' };
   }
 
+  const derived = derivePlayerStats(state, gameData);
+  if (derived.requiresAmmo && !derived.ammoReady) {
+    return { ok: false, reason: 'missing_ammo', combatStyle: derived.combatStyle };
+  }
+
   if (state.actionQueue) {
     state.actionQueue.activeItemId = null;
   }
 
-  const derived = derivePlayerStats(state, gameData);
   if (state.player.hp <= 0) {
     state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
   } else if (state.player.hp > derived.maxHp) {
@@ -96,7 +107,7 @@ export function startCombat(state, monsterId, gameData) {
 }
 
 /**
- * 確定性推算對指定魔物的平均擊殺時間、每小時收益、口糧續航、環境灼燒與安全等級（供 UI 策略回饋）
+ * 確定性推算對指定魔物的平均擊殺時間、每小時收益、口糧／彈藥續航、環境傷害與安全等級（供 UI 策略回饋）
  */
 export function estimateCombatMetrics(
   derivedStats,
@@ -104,11 +115,20 @@ export function estimateCombatMetrics(
   foodDef = null,
   foodQty = 0,
   autoEatThreshold = 0.4,
-  layer = null
+  layer = null,
+  ammoQty = 0
 ) {
+  const playerStyle = derivedStats.combatStyle || 'melee';
+  const monsterStyle = monster.combatStyle || 'melee';
+  const triangle = getCombatTriangleMod(playerStyle, monsterStyle);
+
   const playerHitChance = calcEffectiveHitChance(derivedStats.accuracy, monster.stats.evasion || 0);
   const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, derivedStats.evasion);
-  const basePlayerDmg = calcHitDamage(derivedStats.attack, monster.stats.defense);
+  const basePlayerDmg = calcCombatHitDamage(derivedStats.attack, monster.stats.defense, {
+    attackerStyle: playerStyle,
+    damageType: 'physical',
+    triangleMultiplier: triangle.dmgDealtMult,
+  });
   const avgHitDmg = basePlayerDmg * (1 + derivedStats.critChance * (derivedStats.critMultiplier - 1));
   const expectedDmgPerSwing = Math.max(0.1, avgHitDmg * playerHitChance);
   const expectedSwings = Math.ceil(monster.stats.maxHp / expectedDmgPerSwing);
@@ -120,12 +140,12 @@ export function estimateCombatMetrics(
   const avgGold = (monster.goldRange[0] + monster.goldRange[1]) / 2;
   const goldPerHour = killsPerHour * avgGold;
 
-  const monMaxHit = calcMitigatedDamage(
-    monster.stats.attack,
-    derivedStats.defense,
-    monster.damageType || 'physical',
-    derivedStats.hazardResist
-  );
+  const monMaxHit = calcCombatHitDamage(monster.stats.attack, derivedStats.defense, {
+    attackerStyle: monsterStyle,
+    damageType: monster.damageType || 'physical',
+    hazardResist: derivedStats.hazardResist,
+    triangleMultiplier: triangle.dmgTakenMult,
+  });
   const monSwingsPerFight = Math.floor(fightTimeMs / monster.stats.attackSpeedMs);
   const hazard = calcLayerHazardDps(layer, derivedStats);
   const hazardDmgPerKill = hazard.active ? hazard.dps * (fightTimeMs / 1000) : 0;
@@ -144,20 +164,35 @@ export function estimateCombatMetrics(
     }
   }
 
+  const missingAmmo = Boolean(derivedStats.requiresAmmo && !derivedStats.ammoReady);
+  const ammoPerHour = derivedStats.requiresAmmo ? expectedSwings * killsPerHour : 0;
+  const ammoSustainMs = derivedStats.requiresAmmo
+    ? missingAmmo || ammoQty <= 0
+      ? 0
+      : (ammoQty / expectedSwings) * avgKillTimeMs
+    : Infinity;
+
   const lethalNoFood = (foodHeal <= 0 || foodQty <= 0) && expectedDmgTakenPerKill >= derivedStats.maxHp;
 
   let safetyLevel = 'safe';
-  if (lethalRisk || lethalNoFood) {
+  if (lethalRisk || lethalNoFood || missingAmmo) {
     safetyLevel = 'danger';
-  } else if (expectedDmgTakenPerKill > 0 && (foodHeal <= 0 || foodQty <= 0 || foodSustainMs < 10 * 60 * 1000)) {
+  } else if (
+    (expectedDmgTakenPerKill > 0 && (foodHeal <= 0 || foodQty <= 0 || foodSustainMs < 10 * 60 * 1000)) ||
+    (derivedStats.requiresAmmo && ammoSustainMs < 10 * 60 * 1000)
+  ) {
     safetyLevel = 'warn';
   }
 
   return {
+    playerStyle,
+    monsterStyle,
+    triangle,
     playerHitChance,
     monHitChance,
     basePlayerDmg,
     monMaxHit,
+    expectedSwings,
     avgKillTimeMs,
     killsPerHour,
     xpPerHour,
@@ -167,6 +202,9 @@ export function estimateCombatMetrics(
     expectedDmgTakenPerKill,
     foodPerHour,
     foodSustainMs,
+    missingAmmo,
+    ammoPerHour,
+    ammoSustainMs,
     lethalRisk,
     lethalNoFood,
     safetyLevel,
@@ -236,6 +274,9 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
     gainedItems: {},
     lostItems: {},
     foodConsumed: 0,
+    ammoConsumed: 0,
+    ammoItemId: null,
+    ammoExhausted: false,
     damageDealt: 0,
     damageTaken: 0,
     hazardDamageTaken: 0,
@@ -266,6 +307,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
   }
 
   const layer = gameData.layers?.[monster.layerId] || null;
+  const monsterStyle = monster.combatStyle || 'melee';
 
   if (!state.activeAction.combatState) {
     state.activeAction.combatState = {
@@ -316,6 +358,8 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
 
     const cs = state.activeAction.combatState;
     const derived = derivePlayerStats(state, gameData);
+    const playerStyle = derived.combatStyle || 'melee';
+    const triangle = getCombatTriangleMod(playerStyle, monsterStyle);
 
     if (cs.inRespawn) {
       cs.respawnTimerMs += step;
@@ -349,16 +393,35 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         result.damageTaken += hazard.dps;
         result.hazardDamageTaken += hazard.dps;
         pushHitEffect({ target: 'player', kind: 'hazard', amount: hazard.dps });
-        result.events.push(`🔥 層界環境灼燒對你造成 ${hazard.dps} 點傷害`);
+        const hazardLabel = HAZARD_LABELS[hazard.type] || '⚠️ 層界環境傷害';
+        result.events.push(`${hazardLabel}對你造成 ${hazard.dps} 點傷害`);
         if (handlePlayerSurvivalCheck(derived)) break;
       }
     }
 
     if (cs.playerAttackTimerMs >= derived.attackSpeedMs) {
+      if (derived.requiresAmmo) {
+        if (!derived.activeAmmoId || getItemCount(state, derived.activeAmmoId) <= 0) {
+          result.retreated = true;
+          result.ammoExhausted = true;
+          const ammoLabel = playerStyle === 'ranged' ? '箭矢' : '符文';
+          result.events.push(`⚠️ ${ammoLabel}已耗盡，已自動撤回營地補充！`);
+          stopAction(state);
+          break;
+        }
+        removeStackable(state, derived.activeAmmoId, 1);
+        result.ammoConsumed += 1;
+        result.ammoItemId = derived.activeAmmoId;
+      }
+
       cs.playerAttackTimerMs -= derived.attackSpeedMs;
       const playerHitChance = calcEffectiveHitChance(derived.accuracy, monster.stats.evasion || 0);
       if (rng() < playerHitChance) {
-        let dmg = calcHitDamage(derived.attack, monster.stats.defense);
+        let dmg = calcCombatHitDamage(derived.attack, monster.stats.defense, {
+          attackerStyle: playerStyle,
+          damageType: 'physical',
+          triangleMultiplier: triangle.dmgDealtMult,
+        });
         const isCrit = rng() < derived.critChance;
         if (isCrit) {
           dmg = Math.max(dmg + 1, Math.floor(dmg * derived.critMultiplier));
@@ -426,12 +489,12 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
       cs.monsterAttackTimerMs -= monster.stats.attackSpeedMs;
       const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, derived.evasion);
       if (rng() < monHitChance) {
-        const dmg = calcMitigatedDamage(
-          monster.stats.attack,
-          derived.defense,
-          monster.damageType || 'physical',
-          derived.hazardResist
-        );
+        const dmg = calcCombatHitDamage(monster.stats.attack, derived.defense, {
+          attackerStyle: monsterStyle,
+          damageType: monster.damageType || 'physical',
+          hazardResist: derived.hazardResist,
+          triangleMultiplier: triangle.dmgTakenMult,
+        });
         state.player.hp = Math.max(0, state.player.hp - dmg);
         result.damageTaken += dmg;
         pushHitEffect({ target: 'player', kind: 'damage', amount: dmg });

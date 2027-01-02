@@ -7,6 +7,8 @@ import {
   xpForNextLevel,
   calcActionTimeMs,
   calcHitDamage,
+  calcCombatHitDamage,
+  getCombatTriangleMod,
   derivePlayerStats,
   calcLayerHazardDps,
   getMasteryPoolBonuses,
@@ -29,6 +31,7 @@ import {
   calcRecipeMetrics,
   getRecipeActionTimeMs,
   setPotionSlot,
+  setAmmoSlot,
   spendMasteryPoolOnRecipe,
   calcMasteryLevelUpCost,
   expandInventoryCapacity,
@@ -39,6 +42,14 @@ import {
   renameLoadout,
 } from '../engine/actionRunner.js';
 import { startCombat, tickCombat, estimateCombatMetrics } from '../engine/combatEngine.js';
+import {
+  craftOrUpgradeGolem,
+  getGolemSpeedRatio,
+  getGolemActionTimeMs,
+  addGolemQueueItem,
+  startGolemQueue,
+  tickGolem,
+} from '../engine/golemEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
 import {
   createInitialSaveState,
@@ -826,7 +837,7 @@ test('28. V0.2.3 自動更新偵測：version.json 與 APP_VERSION 同步、版�
     capturedOpts = opts;
     return {
       ok: true,
-      json: async () => ({ version: '0.3.0', notes: '第 3 層開放' }),
+      json: async () => ({ version: '0.4.0', notes: '第 4 層開放' }),
     };
   };
   const updRes = await checkForRemoteUpdate(mockNewFetch, 12345);
@@ -834,7 +845,7 @@ test('28. V0.2.3 自動更新偵測：version.json 與 APP_VERSION 同步、版�
   assert.equal(capturedOpts?.cache, 'no-store');
   assert.equal(updRes.ok, true);
   assert.equal(updRes.hasUpdate, true);
-  assert.equal(updRes.remoteVersion, '0.3.0');
+  assert.equal(updRes.remoteVersion, '0.4.0');
 
   // 模擬遠端為同版本
   const sameRes = await checkForRemoteUpdate(async () => ({
@@ -845,9 +856,201 @@ test('28. V0.2.3 自動更新偵測：version.json 與 APP_VERSION 同步、版�
   assert.equal(sameRes.hasUpdate, false);
 
   // 組合帶版本與時間戳的強制重載網址
-  const nextUrl = buildCacheBustedUrl('https://sissibb.github.io/Stratum-Idle/', '0.3.0', 99999);
-  assert.equal(nextUrl, 'https://sissibb.github.io/Stratum-Idle/?v=0.3.0&t=99999');
+  const nextUrl = buildCacheBustedUrl('https://sissibb.github.io/Stratum-Idle/', '0.4.0', 99999);
+  assert.equal(nextUrl, 'https://sissibb.github.io/Stratum-Idle/?v=0.4.0&t=99999');
 });
+
+test('29. V0.3 戰鬥三角（近戰>遠程>魔法>近戰、魔法30%穿防）與彈藥／符文消耗及耗盡自動撤退', () => {
+  // 戰鬥三角倍率驗證
+  const adv = getCombatTriangleMod('melee', 'ranged');
+  assert.equal(adv.relation, 'advantage');
+  assert.equal(adv.dmgDealtMult, 1.2);
+  assert.equal(adv.dmgTakenMult, 0.85);
+
+  const dis = getCombatTriangleMod('ranged', 'melee');
+  assert.equal(dis.relation, 'disadvantage');
+  assert.equal(dis.dmgDealtMult, 0.85);
+  assert.equal(dis.dmgTakenMult, 1.15);
+
+  assert.equal(getCombatTriangleMod('ranged', 'magic').relation, 'advantage');
+  assert.equal(getCombatTriangleMod('magic', 'melee').relation, 'advantage');
+
+  // 魔法 30% 穿防：防禦 20 時近戰吃防禦 20 (-10)，魔法只吃防禦 14 (-7)
+  const meleeDmg = calcCombatHitDamage(30, 20, { attackerStyle: 'melee', triangleMultiplier: 1.0 });
+  const magicDmg = calcCombatHitDamage(30, 20, { attackerStyle: 'magic', triangleMultiplier: 1.0 });
+  assert.equal(meleeDmg, 20);
+  assert.equal(magicDmg, 23);
+
+  // 遠程武器未裝備箭矢時不可開戰；裝備後獲得攻擊加成且每次攻擊消耗 1 支，耗盡自動撤退
+  const state = createInitialSaveState(1000);
+  state.skills.combat.level = 10;
+  const bowUid = addEquipmentInstance(state, 'eq_moss_bow');
+  equipItem(state, bowUid, gameData);
+  assert.equal(derivePlayerStats(state, gameData).combatStyle, 'ranged');
+  assert.equal(derivePlayerStats(state, gameData).ammoReady, false);
+
+  const blocked = startCombat(state, 'mon_spore_beetle', gameData);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'missing_ammo');
+
+  addStackable(state, 'ammo_iron_arrow', 2);
+  setAmmoSlot(state, 'ammo_iron_arrow', gameData);
+  const derivedWithAmmo = derivePlayerStats(state, gameData);
+  assert.equal(derivedWithAmmo.ammoReady, true);
+  assert.equal(derivedWithAmmo.breakdown.ammoAttack, gameData.items.ammo_iron_arrow.consumable.ammo.attack);
+
+  const started = startCombat(state, 'mon_spore_beetle', gameData);
+  assert.equal(started.ok, true);
+  // 跑 10 秒，2 支箭矢打完後第 3 下應觸發 ammoExhausted 自動撤退
+  const tickRes = tickCombat(state, 10000, gameData, () => 0.1);
+  assert.equal(tickRes.ammoConsumed, 2);
+  assert.equal(tickRes.ammoExhausted, true);
+  assert.equal(tickRes.retreated, true);
+  assert.equal(state.activeAction.type, 'idle');
+
+  // 離線彈藥上限驗證
+  addStackable(state, 'ammo_iron_arrow', 3);
+  addStackable(state, 'food_grilled_mushroom', 50);
+  state.player.foodSlot.itemId = 'food_grilled_mushroom';
+  state.player.hp = derivePlayerStats(state, gameData).maxHp;
+  assert.equal(startCombat(state, 'mon_spore_beetle', gameData).ok, true);
+  state.meta.lastSavedAt = 1000;
+  const offRes = calculateOfflineProgress(state, 1000 + 3600 * 1000, gameData, () => 0.1);
+  assert.equal(offRes.retreated, true);
+  assert.equal(offRes.retreatReason, 'ammo_exhausted');
+});
+
+test('30. V0.3 第 3 層「齒輪廢都」雷蝕減益、絕緣秘藥免疫與擊敗超載泰坦解鎖第 4 層', () => {
+  const state = createInitialSaveState(1000);
+  state.progression.unlockedLayers.push('layer_2', 'layer_3');
+  state.skills.combat.level = 35;
+
+  const layer3 = gameData.layers.layer_3;
+  const baseHazard = calcLayerHazardDps(layer3, derivePlayerStats(state, gameData));
+  assert.equal(baseHazard.active, true);
+  assert.equal(baseHazard.type, 'shock');
+  assert.equal(baseHazard.requirement, 30);
+
+  // 裝備第 3 層絕緣頭盔 (+12) + 絕緣秘藥 (+18) = 30 雷蝕抗性 → 完全免疫
+  const helmUid = addEquipmentInstance(state, 'eq_insulated_helm');
+  equipItem(state, helmUid, gameData);
+  addStackable(state, 'pot_shock_ward', 2);
+  setPotionSlot(state, 'pot_shock_ward', gameData);
+  const safeHazard = calcLayerHazardDps(layer3, derivePlayerStats(state, gameData));
+  assert.equal(safeHazard.active, false);
+  assert.equal(safeHazard.dps, 0);
+
+  // 裝備第 3 層武器防具擊敗守門首領「超載泰坦」解鎖 layer_4
+  const wepUid = addEquipmentInstance(state, 'eq_thunder_hammer');
+  const armUid = addEquipmentInstance(state, 'eq_gear_armor');
+  equipItem(state, wepUid, gameData);
+  equipItem(state, armUid, gameData);
+  addStackable(state, 'food_gear_steak', 50);
+  state.player.foodSlot.itemId = 'food_gear_steak';
+  state.player.hp = derivePlayerStats(state, gameData).maxHp;
+
+  assert.equal(startCombat(state, 'boss_overclock_titan', gameData).ok, true);
+  let unlockedL4 = false;
+  for (let i = 0; i < 120; i += 1) {
+    const r = tickCombat(state, 1000, gameData, () => 0.1);
+    if (r.unlockedLayers.includes('layer_4')) {
+      unlockedL4 = true;
+      break;
+    }
+  }
+  assert.equal(unlockedL4, true, '擊敗超載泰坦應解鎖第 4 層虛空裂隙標記');
+  assert.ok(state.progression.unlockedLayers.includes('layer_4'));
+});
+
+test('31. V0.3 魔偶工匠 6 階升級（50% → 100%）且獨立於玩家熟練公共池與技能秘藥', () => {
+  const state = createInitialSaveState(1000);
+  // 未解鎖第 3 層不可組裝
+  assert.equal(craftOrUpgradeGolem(state, gameData).reason, 'layer_locked');
+
+  state.progression.unlockedLayers.push('layer_2', 'layer_3');
+  state.progression.gold = 100000;
+  addStackable(state, 'mat_gear_part', 200);
+  addStackable(state, 'mat_power_core', 100);
+  addStackable(state, 'ore_volt_copper', 100);
+  addStackable(state, 'ore_mithril_gear', 100);
+  addStackable(state, 'mat_precision_core', 20);
+
+  // 組裝 Lv.1 (50% 速度 → 2.0x 時間)
+  const lv1 = craftOrUpgradeGolem(state, gameData);
+  assert.equal(lv1.ok, true);
+  assert.equal(state.golem.level, 1);
+  assert.equal(getGolemSpeedRatio(1), 0.5);
+
+  const ironRecipe = gameData.recipes.mine_crude_iron;
+  assert.equal(getGolemActionTimeMs(state, ironRecipe), Math.round(ironRecipe.baseTimeMs / 0.5));
+
+  // 給玩家滿公共池 + 疾行秘藥，確認魔偶速度完全不受影響
+  state.skills.mining.masteryPoolXp = getMasteryPoolCap('mining', gameData);
+  addStackable(state, 'pot_swift_brew', 5);
+  setPotionSlot(state, 'pot_swift_brew', gameData);
+  assert.equal(getGolemActionTimeMs(state, ironRecipe), Math.round(ironRecipe.baseTimeMs / 0.5));
+
+  // 連續升級至 Lv.6 (100% 速度 → 1.0x 時間)
+  for (let lv = 2; lv <= 6; lv += 1) {
+    const up = craftOrUpgradeGolem(state, gameData);
+    assert.equal(up.ok, true);
+    assert.equal(state.golem.level, lv);
+  }
+  assert.equal(getGolemSpeedRatio(6), 1.0);
+  assert.equal(getGolemActionTimeMs(state, ironRecipe), ironRecipe.baseTimeMs);
+  assert.equal(craftOrUpgradeGolem(state, gameData).reason, 'max_level');
+});
+
+test('32. V0.3 雙佇列並行（線上角色打怪 × 魔偶生產、離線同步結算、舊存檔遷移相容）', () => {
+  // 舊版存檔遷移相容
+  const legacyRaw = {
+    saveVersion: 1,
+    progression: { gold: 100, unlockedLayers: ['layer_1'], defeatedBosses: [] },
+    player: { hp: 100, equipped: {}, foodSlot: { itemId: null, autoEatThreshold: 0.4 } },
+  };
+  const migrated = migrateSaveState(legacyRaw, 2000);
+  assert.equal(migrated.player.ammoSlot.itemId, null);
+  assert.equal(migrated.golem.unlocked, false);
+  assert.equal(migrated.golem.level, 0);
+
+  // 雙佇列並行：角色打怪 + 魔偶挖礦
+  const state = createInitialSaveState(1000);
+  state.progression.unlockedLayers.push('layer_2', 'layer_3');
+  state.progression.gold = 5000;
+  addStackable(state, 'mat_gear_part', 20);
+  addStackable(state, 'mat_power_core', 5);
+  assert.equal(craftOrUpgradeGolem(state, gameData).ok, true);
+
+  // 啟動魔偶佇列：挖粗鐵礦 ×5
+  assert.equal(
+    addGolemQueueItem(state, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 5 }, gameData).ok,
+    true
+  );
+  assert.equal(startGolemQueue(state, gameData).ok, true);
+
+  // 同時啟動玩家戰鬥
+  state.skills.combat.level = 10;
+  state.player.hp = derivePlayerStats(state, gameData).maxHp;
+  assert.equal(startCombat(state, 'mon_moss_slime', gameData).ok, true);
+
+  // 線上並行推進 12 秒（mine_crude_iron 基準 3s，Lv.1 魔偶 50% 速度每輪 6s，應完成 2 次；玩家同步戰鬥）
+  const cRes = tickCombat(state, 12000, gameData, () => 0.1);
+  const gRes = tickGolem(state, 12000, gameData, () => 0.1);
+  assert.ok(cRes.damageDealt > 0, '玩家戰鬥應正常推進');
+  assert.equal(gRes.completions, 2, 'Lv.1 魔偶 12 秒內應完成 2 次挖礦');
+  assert.ok((state.inventory.stackables.ore_crude_iron || 0) >= 2);
+
+  // 離線並行結算 1 小時：玩家持續打怪、魔偶完成剩餘 3 次挖礦
+  addStackable(state, 'food_grilled_mushroom', 100);
+  state.player.foodSlot.itemId = 'food_grilled_mushroom';
+  state.meta.lastSavedAt = 1000;
+  const offSummary = calculateOfflineProgress(state, 1000 + 3600 * 1000, gameData, () => 0.1);
+  assert.ok(offSummary.kills > 0, '離線期間玩家應持續擊殺怪物');
+  assert.ok(offSummary.golemSummary?.active, '離線結算應包含魔偶並行摘要');
+  assert.equal(offSummary.golemSummary.completions, 3, '魔偶離線應完成剩餘 3 次挖礦並結束佇列');
+  assert.ok((state.inventory.stackables.ore_crude_iron || 0) >= 5);
+});
+
 
 
 
