@@ -37,6 +37,20 @@ export const DAMAGE_TYPE_META = {
   void: { name: '虛空', icon: '🌑' },
 };
 
+export const QUEUE_MODE_LABELS = {
+  count: '指定次數',
+  max: '耗盡原料 (MAX)',
+  infinite: '無限',
+};
+
+export const SKIP_REASON_LABELS = {
+  level_too_low: '等級不足',
+  layer_locked: '層界未解鎖',
+  insufficient_inputs: '原料不足',
+  inventory_full: '倉庫已滿',
+  invalid_recipe: '配方無效',
+};
+
 export function formatDurationMs(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(totalSec / 3600);
@@ -49,13 +63,29 @@ export function formatDurationMs(ms) {
   return parts.join(' ');
 }
 
+export function formatCompactDurationMs(ms) {
+  if (!Number.isFinite(ms)) return '無限';
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}秒`;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remH = hours % 24;
+    return remH > 0 ? `${days}天${remH}時` : `${days}天`;
+  }
+  if (hours > 0) return mins > 0 ? `${hours}時${mins}分` : `${hours}小時`;
+  return secs > 0 ? `${mins}分${secs}秒` : `${mins}分`;
+}
+
 export function formatSeconds(ms) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
 export function formatPct(ratio, signed = false) {
   const val = Number((ratio * 100).toFixed(1));
-  if (signed && val > 0) return `+${val}%`;
+  if (signed && val >= 0) return `+${val}%`;
   return `${val}%`;
 }
 
@@ -77,6 +107,61 @@ export function formatEquipStats(equipment = {}) {
     parts.push(`${meta ? meta.icon + meta.name.slice(0, 2) : k} +${v}`);
   }
   return parts.join(' ｜ ') || '無屬性';
+}
+
+/**
+ * 計算候選裝備相對於目前已穿戴同槽裝備的屬性差值（供倉庫即時對比）
+ */
+export function computeEquipDiff(candidateEquip, currentEquip) {
+  const cStats = candidateEquip?.stats || {};
+  const wStats = currentEquip?.stats || {};
+  const diffs = [];
+
+  const pushNum = (label, nextVal, curVal, isPct = false) => {
+    const delta = Number(((nextVal || 0) - (curVal || 0)).toFixed(4));
+    if (delta === 0) return;
+    const text = isPct
+      ? `${label} ${delta > 0 ? '+' : ''}${Number((delta * 100).toFixed(1))}%`
+      : `${label} ${delta > 0 ? '+' : ''}${delta}`;
+    diffs.push({ text, tone: delta > 0 ? 'up' : 'down' });
+  };
+
+  pushNum('攻', cStats.attack, wStats.attack);
+  pushNum('防', cStats.defense, wStats.defense);
+  pushNum('血', cStats.maxHp, wStats.maxHp);
+  pushNum('命中', cStats.accuracy, wStats.accuracy, true);
+  pushNum('迴避', cStats.evasion, wStats.evasion, true);
+  pushNum('暴擊', cStats.critChance, wStats.critChance, true);
+
+  if (candidateEquip?.slot === 'weapon') {
+    const nextSpd = cStats.attackSpeedMs || 2400;
+    const curSpd = wStats.attackSpeedMs || 2400;
+    const deltaSpd = nextSpd - curSpd;
+    if (deltaSpd !== 0) {
+      const sec = (deltaSpd / 1000).toFixed(1);
+      // 攻速數值越低代表越快，為正向提升
+      diffs.push({
+        text: `攻速 ${deltaSpd > 0 ? `+${sec}s` : `${sec}s`}`,
+        tone: deltaSpd < 0 ? 'up' : 'down',
+      });
+    }
+  }
+
+  const cRes = candidateEquip?.hazardResist || {};
+  const wRes = currentEquip?.hazardResist || {};
+  const allResKeys = new Set([...Object.keys(cRes), ...Object.keys(wRes)]);
+  for (const key of allResKeys) {
+    const delta = (cRes[key] || 0) - (wRes[key] || 0);
+    if (delta === 0) continue;
+    const meta = RESIST_META[key];
+    const label = meta ? `${meta.icon}${meta.name.slice(0, 2)}` : key;
+    diffs.push({
+      text: `${label} ${delta > 0 ? '+' : ''}${delta}`,
+      tone: delta > 0 ? 'up' : 'down',
+    });
+  }
+
+  return diffs;
 }
 
 export function escapeHtml(str) {

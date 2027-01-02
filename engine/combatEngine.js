@@ -63,6 +63,10 @@ export function startCombat(state, monsterId, gameData) {
     return { ok: false, reason: 'layer_locked' };
   }
 
+  if (state.actionQueue) {
+    state.actionQueue.activeItemId = null;
+  }
+
   const derived = derivePlayerStats(state, gameData);
   if (state.player.hp <= 0) {
     state.player.hp = Math.max(1, Math.floor(derived.maxHp * 0.5));
@@ -86,6 +90,73 @@ export function startCombat(state, monsterId, gameData) {
   };
 
   return { ok: true };
+}
+
+/**
+ * 確定性推算對指定魔物的平均擊殺時間、每小時收益、口糧續航與安全等級（供 UI 策略回饋）
+ */
+export function estimateCombatMetrics(derivedStats, monster, foodDef = null, foodQty = 0, autoEatThreshold = 0.4) {
+  const playerHitChance = calcEffectiveHitChance(derivedStats.accuracy, monster.stats.evasion || 0);
+  const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, derivedStats.evasion);
+  const basePlayerDmg = calcHitDamage(derivedStats.attack, monster.stats.defense);
+  const avgHitDmg = basePlayerDmg * (1 + derivedStats.critChance * (derivedStats.critMultiplier - 1));
+  const expectedDmgPerSwing = Math.max(0.1, avgHitDmg * playerHitChance);
+  const expectedSwings = Math.ceil(monster.stats.maxHp / expectedDmgPerSwing);
+  const fightTimeMs = expectedSwings * derivedStats.attackSpeedMs;
+  const avgKillTimeMs = fightTimeMs + monster.respawnTimeMs;
+
+  const killsPerHour = 3600000 / avgKillTimeMs;
+  const xpPerHour = killsPerHour * monster.combatXp;
+  const avgGold = (monster.goldRange[0] + monster.goldRange[1]) / 2;
+  const goldPerHour = killsPerHour * avgGold;
+
+  const monMaxHit = calcMitigatedDamage(
+    monster.stats.attack,
+    derivedStats.defense,
+    monster.damageType || 'physical',
+    derivedStats.hazardResist
+  );
+  const monSwingsPerFight = Math.floor(fightTimeMs / monster.stats.attackSpeedMs);
+  const expectedDmgTakenPerKill = monSwingsPerFight * monHitChance * monMaxHit;
+  const autoEatLine = Math.floor(derivedStats.maxHp * autoEatThreshold);
+  const lethalRisk = monMaxHit >= autoEatLine || monMaxHit >= derivedStats.maxHp;
+
+  const foodHeal = foodDef?.consumable?.healAmount || 0;
+  const foodPerHour = foodHeal > 0 ? (expectedDmgTakenPerKill * killsPerHour) / foodHeal : 0;
+  let foodSustainMs = Infinity;
+  if (expectedDmgTakenPerKill > 0) {
+    if (foodHeal <= 0 || foodQty <= 0) {
+      foodSustainMs = 0;
+    } else {
+      foodSustainMs = ((foodQty * foodHeal) / expectedDmgTakenPerKill) * avgKillTimeMs;
+    }
+  }
+
+  const lethalNoFood = (foodHeal <= 0 || foodQty <= 0) && expectedDmgTakenPerKill >= derivedStats.maxHp;
+
+  let safetyLevel = 'safe';
+  if (lethalRisk || lethalNoFood) {
+    safetyLevel = 'danger';
+  } else if (expectedDmgTakenPerKill > 0 && (foodHeal <= 0 || foodQty <= 0 || foodSustainMs < 10 * 60 * 1000)) {
+    safetyLevel = 'warn';
+  }
+
+  return {
+    playerHitChance,
+    monHitChance,
+    basePlayerDmg,
+    monMaxHit,
+    avgKillTimeMs,
+    killsPerHour,
+    xpPerHour,
+    goldPerHour,
+    expectedDmgTakenPerKill,
+    foodPerHour,
+    foodSustainMs,
+    lethalRisk,
+    lethalNoFood,
+    safetyLevel,
+  };
 }
 
 function rollInt(min, max, rng) {
@@ -160,6 +231,11 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
     bossFirstDefeated: false,
     unlockedLayers: [],
     events: [],
+    hitEffects: [],
+  };
+
+  const pushHitEffect = (eff) => {
+    if (result.hitEffects.length < 16) result.hitEffects.push(eff);
   };
 
   if (state.activeAction.type !== 'combat' || dtMs <= 0) {
@@ -206,6 +282,9 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
 
     const preEat = tryAutoEat(state, derived, gameData);
     result.foodConsumed += preEat.foodConsumed;
+    if (preEat.foodConsumed > 0) {
+      pushHitEffect({ target: 'player', kind: 'heal', amount: Math.round(preEat.hpHealed) });
+    }
 
     cs.playerAttackTimerMs += step;
     cs.monsterAttackTimerMs += step;
@@ -222,10 +301,12 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         }
         cs.monsterHp = Math.max(0, cs.monsterHp - dmg);
         result.damageDealt += dmg;
+        pushHitEffect({ target: 'monster', kind: isCrit ? 'crit' : 'damage', amount: dmg });
         result.events.push(
           isCrit ? `💥 暴擊！你對${monster.name}造成 ${dmg} 點傷害` : `你對${monster.name}造成 ${dmg} 點傷害`
         );
       } else {
+        pushHitEffect({ target: 'monster', kind: 'dodge', amount: 0 });
         result.events.push(`你的攻擊被${monster.name}迴避了`);
       }
 
@@ -247,6 +328,13 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         if (rewards.unlockedLayers.length > 0) {
           result.unlockedLayers.push(...rewards.unlockedLayers);
         }
+        pushHitEffect({
+          target: 'monster',
+          kind: 'kill',
+          amount: rewards.goldGained,
+          xpGained: rewards.xpGained,
+          gainedItems: rewards.gainedItems,
+        });
         result.events.push(`擊敗 ${monster.name}！獲得 ${rewards.goldGained} 金幣與 ${rewards.xpGained} 經驗`);
 
         cs.inRespawn = true;
@@ -269,9 +357,11 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
         );
         state.player.hp = Math.max(0, state.player.hp - dmg);
         result.damageTaken += dmg;
+        pushHitEffect({ target: 'player', kind: 'damage', amount: dmg });
         result.events.push(`${monster.name}對你造成 ${dmg} 點傷害`);
       } else {
         result.dodges += 1;
+        pushHitEffect({ target: 'player', kind: 'dodge', amount: 0 });
         result.events.push(`💨 你成功迴避了${monster.name}的攻擊`);
       }
 
@@ -286,6 +376,7 @@ export function tickCombat(state, dtMs, gameData, rng = Math.random) {
       const eatRes = tryAutoEat(state, derived, gameData);
       result.foodConsumed += eatRes.foodConsumed;
       if (eatRes.foodConsumed > 0) {
+        pushHitEffect({ target: 'player', kind: 'heal', amount: Math.round(eatRes.hpHealed) });
         result.events.push(`自動進食回復了 ${eatRes.hpHealed} 點生命`);
       } else if (
         state.settings?.autoRetreatOnLowFood &&

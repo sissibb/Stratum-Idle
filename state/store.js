@@ -6,6 +6,13 @@ import {
   unequipSlot,
   sellItem,
   derivePlayerStats,
+  addQueueItem,
+  updateQueueItem,
+  removeQueueItem,
+  moveQueueItem,
+  setQueueLoop,
+  clearQueue,
+  startQueue,
 } from '../engine/actionRunner.js';
 import { startCombat, tickCombat } from '../engine/combatEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
@@ -20,11 +27,28 @@ import {
   pruneUnknownItems,
 } from './saveManager.js';
 
+const SKILL_NAMES = {
+  mining: '地質勘探',
+  foraging: '生態採集',
+  smithing: '精煉鍛造',
+  cooking: '營地烹飪',
+  combat: '深淵探索',
+};
+
+const SKIP_REASON_TEXT = {
+  level_too_low: '等級不足',
+  layer_locked: '層界未解鎖',
+  insufficient_inputs: '原料不足',
+  inventory_full: '倉庫已滿',
+  invalid_recipe: '配方無效',
+};
+
 /**
  * 單一資料來源（Single Source of Truth）
  */
 export function createStore(gameData, { storage = globalThis.localStorage, nowFn = () => Date.now() } = {}) {
   const listeners = new Set();
+  const effectListeners = new Set();
   const combatLogs = [];
   const notifications = [];
 
@@ -48,8 +72,15 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
   };
 
   function notify() {
+    const snap = getSnapshot();
     for (const listener of listeners) {
-      listener(getSnapshot());
+      listener(snap);
+    }
+  }
+
+  function emitEffect(effect) {
+    for (const listener of effectListeners) {
+      listener(effect);
     }
   }
 
@@ -77,11 +108,23 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     };
   }
 
+  function formatQueueLabel(recipeId, mode, targetCount) {
+    const name = gameData.recipes[recipeId]?.name || recipeId;
+    if (mode === 'count') return `${name} ×${targetCount}`;
+    if (mode === 'max') return `${name}（耗盡原料）`;
+    return `${name}（無限）`;
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener);
       listener(getSnapshot());
       return () => listeners.delete(listener);
+    },
+
+    subscribeEffects(listener) {
+      effectListeners.add(listener);
+      return () => effectListeners.delete(listener);
     },
 
     getState() {
@@ -125,6 +168,81 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       return res;
     },
 
+    addToQueue({ skillId, recipeId, mode = 'count', targetCount = 10, autoStart = false }) {
+      const res = addQueueItem(state, { skillId, recipeId, mode, targetCount }, gameData);
+      if (!res.ok) {
+        const msgMap = {
+          queue_full: '佇列已達上限（20 項），請先移除部分項目。',
+          layer_locked: '尚未解鎖對應層界，無法加入佇列。',
+          invalid_recipe: '無法將此配方加入佇列。',
+        };
+        pushNotification(msgMap[res.reason] || '無法加入佇列。', 'warn');
+        notify();
+        return res;
+      }
+
+      const label = formatQueueLabel(res.item.recipeId, res.item.mode, res.item.targetCount);
+      if (autoStart && state.activeAction.type === 'idle') {
+        const startRes = startQueue(state, gameData);
+        if (startRes.ok) {
+          pushNotification(`📋 已加入並啟動佇列：${label}`, 'success');
+        } else {
+          pushNotification(`📋 已加入佇列：${label}（目前暫時無法啟動）`, 'warn');
+        }
+      } else {
+        pushNotification(`📋 已加入佇列：${label}`, 'info');
+      }
+      notify();
+      return res;
+    },
+
+    updateQueueItem(itemId, patch) {
+      const res = updateQueueItem(state, itemId, patch);
+      notify();
+      return res;
+    },
+
+    removeQueueItem(itemId) {
+      const res = removeQueueItem(state, itemId, gameData);
+      notify();
+      return res;
+    },
+
+    moveQueueItem(itemId, direction) {
+      const res = moveQueueItem(state, itemId, direction);
+      notify();
+      return res;
+    },
+
+    setQueueLoop(enabled) {
+      const res = setQueueLoop(state, enabled);
+      pushNotification(res.loop ? '🔁 已開啟佇列循環模式' : '⏹️ 已關閉佇列循環模式', 'info');
+      notify();
+      return res;
+    },
+
+    clearQueue() {
+      clearQueue(state);
+      pushNotification('已清空動作佇列。', 'info');
+      notify();
+    },
+
+    startQueue(startFromItemId = null) {
+      const res = startQueue(state, gameData, startFromItemId);
+      if (res.ok) {
+        const name = gameData.recipes[res.item.recipeId]?.name || res.item.recipeId;
+        const skippedCount = res.events.filter((e) => e.type === 'skipped').length;
+        const suffix = skippedCount > 0 ? `（已自動略過 ${skippedCount} 項暫時無法執行的配方）` : '';
+        pushNotification(`▶️ 佇列啟動：開始「${name}」${suffix}`, 'success');
+      } else if (res.reason === 'queue_empty') {
+        pushNotification('動作佇列目前為空，請先加入生活技能配方。', 'warn');
+      } else {
+        pushNotification('佇列中所有項目皆因原料不足、滿倉或等級不足而無法執行。', 'warn');
+      }
+      notify();
+      return res;
+    },
+
     startCombat(monsterId) {
       const res = startCombat(state, monsterId, gameData);
       if (!res.ok) {
@@ -144,7 +262,13 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
 
     equip(uid) {
       const res = equipItem(state, uid, gameData);
-      if (!res.ok) pushNotification('無法穿戴該裝備。', 'warn');
+      if (!res.ok) {
+        pushNotification('無法穿戴該裝備。', 'warn');
+      } else {
+        const inst = state.inventory.equipmentInstances[uid];
+        const name = inst ? gameData.items[inst.itemId]?.name : '';
+        if (name) pushNotification(`🛡️ 已穿戴「${name}」`, 'success');
+      }
       notify();
       return res;
     },
@@ -200,20 +324,44 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       if (dtMs <= 0) return;
       state.meta.totalPlayTimeMs = (state.meta.totalPlayTimeMs || 0) + Math.floor(dtMs);
 
+      const pendingEffects = [];
+
       if (state.activeAction.type === 'skill') {
         const res = tickSkillAction(state, dtMs, gameData);
-        if (res.levelsGained > 0) {
-          pushNotification(`技能等級提升！`, 'success');
+        for (const [skillId, lvGained] of Object.entries(res.levelsGainedBySkill || {})) {
+          if (lvGained > 0) {
+            const name = SKILL_NAMES[skillId] || skillId;
+            pushNotification(`✨ ${name} 提升至 Lv.${state.skills[skillId].level}！`, 'success');
+          }
+        }
+        for (const qEv of res.queueEvents || []) {
+          const rName = qEv.recipeId ? gameData.recipes[qEv.recipeId]?.name || qEv.recipeId : '';
+          if (qEv.type === 'switched') {
+            pushNotification(`📋 佇列自動切換：「${rName}」`, 'info');
+          } else if (qEv.type === 'skipped') {
+            const reasonTxt = SKIP_REASON_TEXT[qEv.reason] || '無法執行';
+            pushNotification(`⏭️ 佇列略過「${rName}」（${reasonTxt}）`, 'warn');
+          } else if (qEv.type === 'queue_finished') {
+            pushNotification('✅ 動作佇列已全部完成！', 'success');
+          } else if (qEv.type === 'queue_blocked') {
+            pushNotification('⚠️ 佇列內所有項目皆暫時無法執行，已自動停止。', 'warn');
+          }
         }
         if (res.stoppedReason === 'insufficient_inputs') {
           pushNotification('原料已耗盡，自動停止加工。', 'warn');
         } else if (res.stoppedReason === 'inventory_full') {
           pushNotification('倉庫已滿，自動停止動作。', 'warn');
         }
+        for (const eff of res.completionEffects || []) {
+          pendingEffects.push({ effectType: 'skill_complete', ...eff });
+        }
       } else if (state.activeAction.type === 'combat') {
         const res = tickCombat(state, dtMs, gameData);
         if (res.events.length > 0) {
           pushCombatLog(res.events.slice(-4));
+        }
+        if (res.levelsGained > 0) {
+          pushNotification(`✨ 深淵探索提升至 Lv.${state.skills.combat.level}！`, 'success');
         }
         if (res.bossFirstDefeated) {
           pushNotification('🎉 首次擊敗守門首領「苔甲巨蟹」！', 'success');
@@ -227,6 +375,12 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
         } else if (res.retreated) {
           pushNotification('口糧耗盡且生命低於安全線，已自動撤退。', 'warn');
         }
+        for (const eff of res.hitEffects || []) {
+          pendingEffects.push({ effectType: 'combat_hit', ...eff });
+        }
+        if (res.levelsGained > 0) {
+          pendingEffects.push({ effectType: 'combat_levelup', level: state.skills.combat.level });
+        }
       } else {
         const derived = derivePlayerStats(state, gameData);
         if (state.player.hp < derived.maxHp) {
@@ -236,6 +390,9 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       }
 
       notify();
+      for (const eff of pendingEffects) {
+        emitEffect(eff);
+      }
     },
 
     // 分頁背景／電腦睡眠醒來後，用離線結算補齊整段時間，避免只補一小段就覆寫 lastSavedAt

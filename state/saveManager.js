@@ -61,6 +61,12 @@ export function createInitialSaveState(nowMs = Date.now()) {
       progressMs: 0,
       combatState: null,
     },
+    actionQueue: {
+      nextId: 1,
+      loop: false,
+      activeItemId: null,
+      items: [],
+    },
     golems: [],
     settings: {
       offlineCapHours: 24,
@@ -130,6 +136,45 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
   const rawCombat = rawAction.combatState && typeof rawAction.combatState === 'object' ? rawAction.combatState : null;
   const actionType = ['idle', 'skill', 'combat'].includes(rawAction.type) ? rawAction.type : 'idle';
 
+  const rawQueue = raw.actionQueue && typeof raw.actionQueue === 'object' ? raw.actionQueue : {};
+  const validModes = ['count', 'max', 'infinite'];
+  const queueItems = [];
+  const seenQueueIds = new Set();
+  let maxQueueIdNum = 0;
+  if (Array.isArray(rawQueue.items)) {
+    for (const entry of rawQueue.items) {
+      if (queueItems.length >= 20) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const skillId = stringOrNull(entry.skillId);
+      const recipeId = stringOrNull(entry.recipeId);
+      if (!skillId || !recipeId || skillId === 'combat') continue;
+      let id = stringOrNull(entry.id);
+      if (!id || seenQueueIds.has(id)) {
+        id = `q_${++maxQueueIdNum}`;
+      }
+      const idMatch = /^q_(\d+)$/.exec(id);
+      if (idMatch) maxQueueIdNum = Math.max(maxQueueIdNum, Number(idMatch[1]));
+      seenQueueIds.add(id);
+
+      const mode = validModes.includes(entry.mode) ? entry.mode : 'count';
+      const targetCount = mode === 'count' ? clamp(nonNegInt(entry.targetCount, 1) || 1, 1, 999999) : null;
+      const completedCount = nonNegInt(entry.completedCount, 0);
+      queueItems.push({
+        id,
+        skillId,
+        recipeId,
+        mode,
+        targetCount,
+        completedCount,
+        lastSkipReason: stringOrNull(entry.lastSkipReason),
+      });
+    }
+  }
+  const nextQueueId = Math.max(nonNegInt(rawQueue.nextId, 1), maxQueueIdNum + 1, 1);
+  const rawActiveQId = stringOrNull(rawQueue.activeItemId);
+  const activeQueueItemId =
+    actionType === 'skill' && rawActiveQId && seenQueueIds.has(rawActiveQId) ? rawActiveQId : null;
+
   const state = {
     saveVersion: SAVE_VERSION,
     meta: {
@@ -176,6 +221,12 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
             inRespawn: rawCombat.inRespawn === true,
           }
         : null,
+    },
+    actionQueue: {
+      nextId: nextQueueId,
+      loop: rawQueue.loop === true,
+      activeItemId: activeQueueItemId,
+      items: queueItems,
     },
     golems: Array.isArray(raw.golems) ? raw.golems.filter((g) => g && typeof g === 'object') : [],
     settings: {
@@ -229,6 +280,18 @@ export function pruneUnknownItems(state, gameData) {
   }
   if (state.player.foodSlot.itemId && !gameData.items[state.player.foodSlot.itemId]?.consumable) {
     state.player.foodSlot.itemId = null;
+  }
+  if (state.actionQueue && Array.isArray(state.actionQueue.items) && gameData.recipes) {
+    state.actionQueue.items = state.actionQueue.items.filter((q) => {
+      const r = gameData.recipes[q.recipeId];
+      return Boolean(r && r.skillId === q.skillId);
+    });
+    if (
+      state.actionQueue.activeItemId &&
+      !state.actionQueue.items.some((q) => q.id === state.actionQueue.activeItemId)
+    ) {
+      state.actionQueue.activeItemId = null;
+    }
   }
   return state;
 }
