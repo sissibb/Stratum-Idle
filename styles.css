@@ -774,24 +774,13 @@ body {
   margin-top: 6px;
 }
 
-/* 手機響應式 */
-@media (max-width: 768px) {
-  .app-body {
-    grid-template-columns: 1fr;
-  }
-  .sidebar {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-  .nav-group {
-    flex: 1 1 160px;
-  }
-  .main-view {
-    padding: 14px 12px 72px;
-  }
+/* 導覽標籤完整／精簡切換（桌機顯示完整名稱，手機顯示精簡標籤） */
+.nav-label-short {
+  display: none;
+}
+
+.nav-label-full {
+  display: inline;
 }
 
 /* 角色詳細屬性面板 */
@@ -1254,12 +1243,6 @@ body {
   100% { box-shadow: 0 0 0 10px rgba(110, 240, 156, 0); }
 }
 
-@media (max-width: 768px) {
-  .composer-field-wide {
-    grid-column: span 1;
-  }
-}
-
 .card-foot {
   margin-top: auto;
 }
@@ -1277,5 +1260,241 @@ body {
 .toast-bar {
   pointer-events: none;
 }
+
+/* ==========================================
+   V0.2：熟練公共池、秘藥系統、環境減益
+   ========================================== */
+.potion-pill {
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.potion-pill:hover {
+  border-color: var(--accent);
+}
+
+.queue-strip-empty {
+  border-style: dashed;
+  background: rgba(25, 36, 41, 0.72);
+}
+
+.skill-v02-bar {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.mastery-pool-card,
+.potion-bar {
+  padding: 11px 13px;
+  gap: 8px;
+}
+
+.mastery-pool-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.milestone-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.milestone-chip {
+  font-size: 0.73rem;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+
+.milestone-chip.milestone-active {
+  background: rgba(180, 124, 240, 0.2);
+  border-color: rgba(180, 124, 240, 0.65);
+  color: #e4c8ff;
+  font-weight: 600;
+}
+
+.mastery-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.layer-tag {
+  background: rgba(239, 116, 69, 0.2);
+  color: #ffb18f;
+}
+
+.hazard-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.hazard-banner.hazard-active {
+  background: rgba(239, 116, 69, 0.14);
+  border-color: rgba(239, 116, 69, 0.65);
+  color: #ffd5c2;
+}
+
+.hazard-banner.hazard-safe {
+  background: rgba(69, 201, 158, 0.12);
+  border-color: rgba(69, 201, 158, 0.5);
+  color: #c2f5e2;
+}
+
+.hazard-inline-warn {
+  font-size: 0.78rem;
+  color: #ffb18f;
+  background: rgba(239, 116, 69, 0.16);
+  border: 1px solid rgba(239, 116, 69, 0.45);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.float-hazard {
+  color: #ff8a4c;
+  font-size: 0.94rem;
+}
+
+/* ==========================================
+   手機版響應式最佳化（佇列置頂＋單列橫向藥丸導覽）
+   ========================================== */
+@media (max-width: 768px) {
+  .top-bar {
+    padding: 8px 10px;
+    gap: 6px 8px;
+  }
+
+  .brand-title {
+    font-size: 0.96rem;
+  }
+
+  .top-activity {
+    flex: 1 1 100%;
+    max-width: none;
+    order: 3;
+  }
+
+  .top-stats {
+    margin-left: auto;
+    gap: 5px;
+    order: 2;
+  }
+
+  .stat-pill {
+    padding: 3px 7px;
+    font-size: 0.76rem;
+    gap: 5px;
+  }
+
+  .mini-bar {
+    display: none;
+  }
+
+  .app-body {
+    grid-template-columns: 1fr;
+  }
+
+  /* 側邊欄轉為頂部單列橫向可滑動藥丸導覽，且「📋 佇列」置於最前方 */
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .sidebar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-group {
+    display: contents;
+  }
+
+  .nav-group-title,
+  .layer-status-box {
+    display: none;
+  }
+
+  .nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    margin-bottom: 0;
+    font-size: 0.82rem;
+    border-radius: 99px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .nav-item.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .nav-item-queue {
+    order: -1;
+    border-color: rgba(69, 201, 158, 0.55);
+  }
+
+  .nav-label-full {
+    display: none;
+  }
+
+  .nav-label-short {
+    display: inline;
+  }
+
+  .nav-sub {
+    font-size: 0.74rem;
+  }
+
+  .main-view {
+    padding: 12px 10px 72px;
+  }
+
+  .skill-v02-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .composer-field-wide {
+    grid-column: span 1;
+  }
+
+  .hazard-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .queue-strip {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+}
+
 
 

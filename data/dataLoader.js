@@ -1,5 +1,6 @@
-export const VALID_SKILL_IDS = ['mining', 'foraging', 'smithing', 'cooking', 'combat'];
+export const VALID_SKILL_IDS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy', 'combat'];
 export const VALID_EQUIP_SLOTS = ['weapon', 'head', 'body', 'hands', 'feet', 'accessory'];
+export const VALID_POTION_SCOPES = ['skill', 'combat', 'all'];
 
 /**
  * 驗證靜態資料表之間的外鍵與基本欄位完整性。
@@ -29,6 +30,16 @@ export function validateGameData(gameData) {
     if (item.category === 'consumable' && item.subCategory === 'food') {
       if (!item.consumable || typeof item.consumable.healAmount !== 'number' || item.consumable.healAmount <= 0) {
         errors.push(`口糧 items["${key}"] 必須定義正數 healAmount`);
+      }
+    }
+    if (item.category === 'consumable' && item.subCategory === 'potion') {
+      const p = item.consumable?.potion;
+      if (!p || !Number.isInteger(p.charges) || p.charges <= 0) {
+        errors.push(`秘藥 items["${key}"] 必須定義正整數 consumable.potion.charges`);
+      } else if (!VALID_POTION_SCOPES.includes(p.scope)) {
+        errors.push(`秘藥 items["${key}"] 的 potion.scope 無效`);
+      } else if (!p.effects || typeof p.effects !== 'object') {
+        errors.push(`秘藥 items["${key}"] 缺少 potion.effects`);
       }
     }
   }

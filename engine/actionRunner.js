@@ -4,11 +4,21 @@ import {
   xpForNextLevel,
   masteryXpForNextLevel,
   getMasterySpeedBonus,
+  getMasteryPoolBonuses,
+  getActivePotionDef,
+  getPotionSkillSpeedBonus,
   calcActionTimeMs,
   derivePlayerStats,
 } from './formulas.js';
 
-export { derivePlayerStats, calcActionTimeMs, xpForNextLevel, masteryXpForNextLevel };
+export {
+  derivePlayerStats,
+  calcActionTimeMs,
+  xpForNextLevel,
+  masteryXpForNextLevel,
+  getMasteryPoolBonuses,
+  getActivePotionDef,
+};
 
 /**
  * 取得目前已穿戴裝備的 UID 集合
@@ -239,12 +249,125 @@ export function getRecipeMastery(state, skillId, recipeId) {
 }
 
 /**
- * 取得單次配方動作耗時（毫秒）
+ * 取得單次配方動作耗時（毫秒，含單項熟練度＋公共池 10% 加速＋秘藥加速）
  */
-export function getRecipeActionTimeMs(state, recipe) {
+export function getRecipeActionTimeMs(state, recipe, gameData = null) {
   const mastery = state.skills[recipe.skillId]?.mastery?.[recipe.id] || { level: 1, xp: 0 };
   const masteryBonus = getMasterySpeedBonus(mastery.level);
-  return calcActionTimeMs(recipe.baseTimeMs, masteryBonus, 0, 0);
+  const poolBonus = gameData ? getMasteryPoolBonuses(state, recipe.skillId, gameData).speedBonus : 0;
+  const potionBonus = gameData ? getPotionSkillSpeedBonus(state, gameData) : 0;
+  return calcActionTimeMs(recipe.baseTimeMs, masteryBonus + poolBonus, 0, potionBonus);
+}
+
+/**
+ * 設定或清除秘藥槽（切換新秘藥且倉庫有庫存時自動開啟 1 瓶裝填次數）
+ */
+export function setPotionSlot(state, itemId, gameData) {
+  if (!state.player.potionSlot) {
+    state.player.potionSlot = { itemId: null, remainingCharges: 0 };
+  }
+  if (!itemId) {
+    state.player.potionSlot = { itemId: null, remainingCharges: 0 };
+    const derived = derivePlayerStats(state, gameData);
+    if (state.player.hp > derived.maxHp) state.player.hp = derived.maxHp;
+    return { ok: true, itemId: null, remainingCharges: 0 };
+  }
+
+  const itemDef = gameData.items[itemId];
+  const potion = itemDef?.consumable?.potion;
+  if (!potion) return { ok: false, reason: 'not_potion' };
+
+  const sameItem = state.player.potionSlot.itemId === itemId;
+  if (!sameItem) {
+    state.player.potionSlot = { itemId, remainingCharges: 0 };
+  }
+  if ((state.player.potionSlot.remainingCharges || 0) <= 0 && getItemCount(state, itemId) > 0) {
+    removeStackable(state, itemId, 1);
+    state.player.potionSlot.remainingCharges = potion.charges;
+  }
+
+  const derived = derivePlayerStats(state, gameData);
+  if (state.player.hp > derived.maxHp) state.player.hp = derived.maxHp;
+  return {
+    ok: true,
+    itemId,
+    remainingCharges: state.player.potionSlot.remainingCharges,
+  };
+}
+
+/**
+ * 消耗秘藥使用次數（依 scope 過濾；歸零自動從倉庫補充下一瓶）
+ */
+export function consumePotionCharges(state, scopeNeeded, count, gameData) {
+  const result = { usedCharges: 0, bottlesConsumed: 0, exhausted: false, itemId: null };
+  if (!(count > 0)) return result;
+
+  const slot = state.player?.potionSlot;
+  if (!slot?.itemId) return result;
+  const itemDef = gameData?.items?.[slot.itemId];
+  const potion = itemDef?.consumable?.potion;
+  if (!potion) return result;
+  if (potion.scope !== scopeNeeded && potion.scope !== 'all') return result;
+
+  result.itemId = slot.itemId;
+  let need = Math.floor(count);
+
+  while (need > 0) {
+    if ((slot.remainingCharges || 0) <= 0) {
+      if (getItemCount(state, slot.itemId) > 0) {
+        removeStackable(state, slot.itemId, 1);
+        slot.remainingCharges = potion.charges;
+        result.bottlesConsumed += 1;
+      } else {
+        result.exhausted = true;
+        break;
+      }
+    }
+    const take = Math.min(need, slot.remainingCharges);
+    slot.remainingCharges -= take;
+    need -= take;
+    result.usedCharges += take;
+
+    if (slot.remainingCharges === 0) {
+      if (getItemCount(state, slot.itemId) > 0) {
+        removeStackable(state, slot.itemId, 1);
+        slot.remainingCharges = potion.charges;
+        result.bottlesConsumed += 1;
+      } else {
+        result.exhausted = true;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 消耗技能熟練公共池 XP，為指定配方提升 1 級熟練度
+ */
+export function spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData) {
+  const recipe = gameData?.recipes?.[recipeId];
+  if (!recipe || recipe.skillId !== skillId) {
+    return { ok: false, reason: 'invalid_recipe' };
+  }
+  const skill = state.skills?.[skillId];
+  if (!skill) return { ok: false, reason: 'invalid_skill' };
+
+  const entry = getRecipeMastery(state, skillId, recipeId);
+  if (entry.level >= MAX_LEVEL) {
+    return { ok: false, reason: 'max_level' };
+  }
+
+  const needed = Math.max(1, masteryXpForNextLevel(entry.level) - entry.xp);
+  if ((skill.masteryPoolXp || 0) < needed) {
+    return { ok: false, reason: 'insufficient_pool', needed };
+  }
+
+  skill.masteryPoolXp = Math.max(0, skill.masteryPoolXp - needed);
+  entry.level += 1;
+  entry.xp = 0;
+
+  return { ok: true, newMasteryLevel: entry.level, spentXp: needed };
 }
 
 /**
@@ -313,7 +436,7 @@ export function addRecipeMasteryXp(state, skillId, recipeId, masteryXpGain) {
 
 export const MAX_QUEUE_LENGTH = 20;
 export const QUEUE_MODES = ['count', 'max', 'infinite'];
-const LIFE_SKILL_SET = new Set(['mining', 'foraging', 'smithing', 'cooking']);
+const LIFE_SKILL_SET = new Set(['mining', 'foraging', 'smithing', 'cooking', 'alchemy']);
 
 /**
  * 確保 state.actionQueue 存在且結構完整
@@ -362,10 +485,12 @@ export function canRunSkillRecipe(state, skillId, recipeId, gameData) {
 /**
  * 計算配方效率與瓶頸指標（供 UI 顯示 /hr、原料可做次數與升級所需時間）
  */
-export function calcRecipeMetrics(state, recipe) {
-  const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+export function calcRecipeMetrics(state, recipe, gameData = null) {
+  const actionTimeMs = getRecipeActionTimeMs(state, recipe, gameData);
+  const poolBonuses = gameData ? getMasteryPoolBonuses(state, recipe.skillId, gameData) : { xpMultiplier: 1 };
+  const effectiveXp = Math.round(recipe.xp * poolBonuses.xpMultiplier);
   const actionsPerHour = 3600000 / actionTimeMs;
-  const xpPerHour = actionsPerHour * recipe.xp;
+  const xpPerHour = actionsPerHour * effectiveXp;
 
   let inputLimit = null;
   if (recipe.inputs && recipe.inputs.length > 0) {
@@ -381,14 +506,15 @@ export function calcRecipeMetrics(state, recipe) {
   const skill = state.skills[recipe.skillId];
   let actionsToNextLevel = 0;
   let timeToNextLevelMs = 0;
-  if (skill && skill.level < MAX_LEVEL && recipe.xp > 0) {
+  if (skill && skill.level < MAX_LEVEL && effectiveXp > 0) {
     const xpRemain = Math.max(0, xpForNextLevel(skill.level) - skill.xp);
-    actionsToNextLevel = Math.ceil(xpRemain / recipe.xp);
+    actionsToNextLevel = Math.ceil(xpRemain / effectiveXp);
     timeToNextLevelMs = actionsToNextLevel * actionTimeMs;
   }
 
   return {
     actionTimeMs,
+    effectiveXp,
     actionsPerHour,
     xpPerHour,
     inputLimit,
@@ -835,7 +961,7 @@ export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
     };
 
     while (state.activeAction.type === 'skill') {
-      const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+      const actionTimeMs = getRecipeActionTimeMs(state, recipe, gameData);
       if (state.activeAction.progressMs < actionTimeMs) {
         break;
       }
@@ -894,10 +1020,22 @@ export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
 
       state.activeAction.progressMs -= actionTimeMs;
 
-      for (const input of recipe.inputs || []) {
-        removeStackable(state, input.itemId, input.qty);
-        result.consumedItems[input.itemId] = (result.consumedItems[input.itemId] || 0) + input.qty;
+      const poolBonuses = getMasteryPoolBonuses(state, recipe.skillId, gameData);
+      const canSafelyPreserve =
+        (recipe.inputs?.length || 0) > 0 &&
+        poolBonuses.preserveChance > 0 &&
+        getFreeInventorySlots(state) >= 1 &&
+        rng() < poolBonuses.preserveChance;
+
+      if (!canSafelyPreserve) {
+        for (const input of recipe.inputs || []) {
+          removeStackable(state, input.itemId, input.qty);
+          result.consumedItems[input.itemId] = (result.consumedItems[input.itemId] || 0) + input.qty;
+        }
       }
+
+      const doubled = poolBonuses.doubleChance > 0 && rng() < poolBonuses.doubleChance;
+      const mult = doubled ? 2 : 1;
 
       for (const output of recipe.outputs || []) {
         const rolled = output.chance >= 1.0 || rng() < output.chance;
@@ -907,12 +1045,14 @@ export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
         if (!itemDef) continue;
 
         if (itemDef.stackable) {
-          if (addStackable(state, output.itemId, output.qty)) {
-            result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + output.qty;
-            tickRecipeGained[output.itemId] = (tickRecipeGained[output.itemId] || 0) + output.qty;
+          const totalOut = output.qty * mult;
+          if (addStackable(state, output.itemId, totalOut)) {
+            result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + totalOut;
+            tickRecipeGained[output.itemId] = (tickRecipeGained[output.itemId] || 0) + totalOut;
           }
         } else {
-          for (let i = 0; i < output.qty; i += 1) {
+          const totalCopies = output.qty * mult;
+          for (let i = 0; i < totalCopies; i += 1) {
             const uid = addEquipmentInstance(state, output.itemId);
             if (uid) {
               result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + 1;
@@ -922,22 +1062,31 @@ export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
         }
       }
 
-      const xpRes = addSkillXp(state, recipe.skillId, recipe.xp);
+      const potRes = consumePotionCharges(state, 'skill', 1, gameData);
+      if (potRes.bottlesConsumed > 0 && potRes.itemId) {
+        result.consumedItems[potRes.itemId] = (result.consumedItems[potRes.itemId] || 0) + potRes.bottlesConsumed;
+      }
+      if (potRes.exhausted && potRes.itemId) {
+        result.potionExhausted = potRes.itemId;
+      }
+
+      const xpGain = Math.round(recipe.xp * poolBonuses.xpMultiplier);
+      const xpRes = addSkillXp(state, recipe.skillId, xpGain);
       const mastRes = addRecipeMasteryXp(state, recipe.skillId, recipe.id, recipe.masteryXp);
 
       result.completions += 1;
-      result.xpGained += recipe.xp;
+      result.xpGained += xpGain;
       result.levelsGained += xpRes.levelsGained;
       result.masteryLevelsGained += mastRes.masteryLevelsGained;
       result.completedRecipes[recipe.id] = (result.completedRecipes[recipe.id] || 0) + 1;
-      result.skillXpBySkill[recipe.skillId] = (result.skillXpBySkill[recipe.skillId] || 0) + recipe.xp;
+      result.skillXpBySkill[recipe.skillId] = (result.skillXpBySkill[recipe.skillId] || 0) + xpGain;
       if (xpRes.levelsGained > 0) {
         result.levelsGainedBySkill[recipe.skillId] =
           (result.levelsGainedBySkill[recipe.skillId] || 0) + xpRes.levelsGained;
       }
 
       tickRecipeCompletions += 1;
-      tickRecipeXp += recipe.xp;
+      tickRecipeXp += xpGain;
       tickRecipeLevels += xpRes.levelsGained;
       tickRecipeMasteryLevels += mastRes.masteryLevelsGained;
 

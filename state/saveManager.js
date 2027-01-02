@@ -9,7 +9,7 @@ function nonNegInt(v, fallback = 0) { const n = finiteNumber(v, fallback); retur
 function stringOrNull(v) { return typeof v === 'string' && v.length > 0 ? v : null; }
 function stringArray(v) { return Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && x.length > 0))] : []; }
 
-const DEFAULT_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'combat'];
+const DEFAULT_SKILLS = ['mining', 'foraging', 'smithing', 'cooking', 'alchemy', 'combat'];
 
 /**
  * 建立初始存檔狀態（符合規格 5.5 saveState.json 結構）
@@ -32,6 +32,7 @@ export function createInitialSaveState(nowMs = Date.now()) {
       foraging: { level: 1, xp: 0, masteryPoolXp: 0, mastery: {} },
       smithing: { level: 1, xp: 0, masteryPoolXp: 0, mastery: {} },
       cooking: { level: 1, xp: 0, masteryPoolXp: 0, mastery: {} },
+      alchemy: { level: 1, xp: 0, masteryPoolXp: 0, mastery: {} },
       combat: { level: 1, xp: 0, masteryPoolXp: 0, mastery: {} },
     },
     inventory: {
@@ -217,6 +218,7 @@ export function migrateSaveState(raw, nowMs = Date.now()) {
             monsterHp: clamp(finiteNumber(rawCombat.monsterHp, 0), 0, 1e12),
             playerAttackTimerMs: nonNegInt(rawCombat.playerAttackTimerMs, 0),
             monsterAttackTimerMs: nonNegInt(rawCombat.monsterAttackTimerMs, 0),
+            hazardTimerMs: nonNegInt(rawCombat.hazardTimerMs, 0),
             respawnTimerMs: nonNegInt(rawCombat.respawnTimerMs, 0),
             inRespawn: rawCombat.inRespawn === true,
           }
@@ -278,8 +280,11 @@ export function pruneUnknownItems(state, gameData) {
       state.player.equipped[slot] = null;
     }
   }
-  if (state.player.foodSlot.itemId && !gameData.items[state.player.foodSlot.itemId]?.consumable) {
+  if (state.player.foodSlot.itemId && !gameData.items[state.player.foodSlot.itemId]?.consumable?.healAmount) {
     state.player.foodSlot.itemId = null;
+  }
+  if (state.player.potionSlot?.itemId && !gameData.items[state.player.potionSlot.itemId]?.consumable?.potion) {
+    state.player.potionSlot = { itemId: null, remainingCharges: 0 };
   }
   if (state.actionQueue && Array.isArray(state.actionQueue.items) && gameData.recipes) {
     state.actionQueue.items = state.actionQueue.items.filter((q) => {

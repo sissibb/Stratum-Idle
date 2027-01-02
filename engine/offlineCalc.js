@@ -2,6 +2,8 @@ import {
   calcHitDamage,
   calcMitigatedDamage,
   calcEffectiveHitChance,
+  calcLayerHazardDps,
+  getMasteryPoolBonuses,
   derivePlayerStats,
 } from './formulas.js';
 import {
@@ -12,10 +14,12 @@ import {
   removeStackable,
   getItemCount,
   getUsedInventorySlots,
+  getFreeInventorySlots,
   getRecipeActionTimeMs,
   canRunSkillRecipe,
   getActiveQueueItem,
   advanceQueueAfterItem,
+  consumePotionCharges,
   stopAction,
 } from './actionRunner.js';
 import { checkLayerUnlocks } from './combatEngine.js';
@@ -41,7 +45,7 @@ export function sampleBinomial(trials, chance, rng = Math.random) {
 }
 
 function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData, maxTargetCount = Infinity) {
-  const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+  const actionTimeMs = getRecipeActionTimeMs(state, recipe, gameData);
   const totalTimeMs = effectiveMs + (state.activeAction.progressMs || 0);
   const timeLimitCount = Math.floor(totalTimeMs / actionTimeMs);
 
@@ -141,14 +145,27 @@ function applyOfflineSkillCompletions(state, recipe, completions, gameData, rng,
     return { xpGained, levelsGained };
   }
 
-  for (const input of recipe.inputs || []) {
-    const totalNeed = input.qty * completions;
-    removeStackable(state, input.itemId, totalNeed);
-    summary.consumedItems[input.itemId] = (summary.consumedItems[input.itemId] || 0) + totalNeed;
+  const poolBonuses = getMasteryPoolBonuses(state, recipe.skillId, gameData);
+  const canSafelyPreserve =
+    (recipe.inputs?.length || 0) > 0 &&
+    poolBonuses.preserveChance > 0 &&
+    getFreeInventorySlots(state) >= 1;
+  const savedActions = canSafelyPreserve ? sampleBinomial(completions, poolBonuses.preserveChance, rng) : 0;
+  const chargedInputActions = Math.max(0, completions - savedActions);
+
+  if (chargedInputActions > 0) {
+    for (const input of recipe.inputs || []) {
+      const totalNeed = input.qty * chargedInputActions;
+      removeStackable(state, input.itemId, totalNeed);
+      summary.consumedItems[input.itemId] = (summary.consumedItems[input.itemId] || 0) + totalNeed;
+    }
   }
 
+  const extraDoubleProcs = poolBonuses.doubleChance > 0 ? sampleBinomial(completions, poolBonuses.doubleChance, rng) : 0;
+  const effectiveOutputTrials = completions + extraDoubleProcs;
+
   for (const output of recipe.outputs || []) {
-    const procs = sampleBinomial(completions, output.chance, rng);
+    const procs = sampleBinomial(effectiveOutputTrials, output.chance, rng);
     const totalQty = procs * output.qty;
     if (totalQty <= 0) continue;
 
@@ -179,7 +196,12 @@ function applyOfflineSkillCompletions(state, recipe, completions, gameData, rng,
     }
   }
 
-  const totalXp = recipe.xp * completions;
+  const potRes = consumePotionCharges(state, 'skill', completions, gameData);
+  if (potRes.bottlesConsumed > 0 && potRes.itemId) {
+    summary.consumedItems[potRes.itemId] = (summary.consumedItems[potRes.itemId] || 0) + potRes.bottlesConsumed;
+  }
+
+  const totalXp = Math.round(recipe.xp * poolBonuses.xpMultiplier) * completions;
   const totalMasteryXp = recipe.masteryXp * completions;
   const xpRes = addSkillXp(state, recipe.skillId, totalXp);
   addRecipeMasteryXp(state, recipe.skillId, recipe.id, totalMasteryXp);
@@ -193,13 +215,14 @@ function applyOfflineSkillCompletions(state, recipe, completions, gameData, rng,
   return { xpGained, levelsGained };
 }
 
-function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng) {
+function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng, layer = null) {
   const SAMPLE_FIGHTS = 10;
   let totalTimeMs = 0;
   let totalDamageTaken = 0;
   const thresholdHp = playerStats.maxHp * autoEatThreshold;
   const playerHitChance = calcEffectiveHitChance(playerStats.accuracy, monster.stats.evasion || 0);
   const monHitChance = calcEffectiveHitChance(monster.stats.accuracy, playerStats.evasion);
+  const hazard = calcLayerHazardDps(layer, playerStats);
 
   for (let fight = 0; fight < SAMPLE_FIGHTS; fight += 1) {
     let monsterHp = monster.stats.maxHp;
@@ -208,17 +231,34 @@ function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThres
     let hp = playerStats.maxHp;
     let playerTimer = 0;
     let monsterTimer = 0;
+    let hazardTimer = 0;
     let fightElapsedMs = 0;
     const MAX_FIGHT_MS = 10 * 60 * 1000;
 
     while (monsterHp > 0 && fightElapsedMs < MAX_FIGHT_MS) {
       const nextPlayer = playerStats.attackSpeedMs - playerTimer;
       const nextMonster = monster.stats.attackSpeedMs - monsterTimer;
-      const step = Math.max(1, Math.min(nextPlayer, nextMonster));
+      const nextHazard = hazard.active ? 1000 - hazardTimer : Infinity;
+      const step = Math.max(1, Math.min(nextPlayer, nextMonster, nextHazard));
 
       playerTimer += step;
       monsterTimer += step;
+      if (hazard.active) hazardTimer += step;
       fightElapsedMs += step;
+
+      if (hazard.active && hazardTimer >= 1000) {
+        hazardTimer -= 1000;
+        hp -= hazard.dps;
+        totalDamageTaken += hazard.dps;
+        if (hp <= 0) {
+          return { safe: false, avgKillTimeMs: 0, avgDamagePerKill: 0 };
+        }
+        if (foodHealAmount > 0) {
+          while (hp <= thresholdHp && hp < playerStats.maxHp) {
+            hp = Math.min(playerStats.maxHp, hp + foodHealAmount);
+          }
+        }
+      }
 
       if (playerTimer >= playerStats.attackSpeedMs) {
         playerTimer -= playerStats.attackSpeedMs;
@@ -569,6 +609,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     }
 
     summary.actionName = `討伐 ${monster.name}`;
+    const layer = gameData.layers?.[monster.layerId] || null;
     const playerStats = derivePlayerStats(state, gameData);
     const autoEatThreshold = state.player.foodSlot?.autoEatThreshold ?? 0.4;
     const autoEatLine = Math.floor(playerStats.maxHp * autoEatThreshold);
@@ -592,7 +633,7 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       return summary;
     }
 
-    const sample = simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng);
+    const sample = simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng, layer);
     if (!sample.safe) {
       summary.retreated = true;
       summary.retreatReason = 'unsafe_combat';
@@ -605,12 +646,27 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     let safeKills = timeKills;
     let foodNeeded = 0;
 
+    // 若啟用戰鬥秘藥，離線最多以秘藥總次數作為安全上限（避免 1 瓶藥無限保底 24 小時）
+    const potSlot = state.player.potionSlot;
+    const potDef = potSlot?.itemId ? gameData.items[potSlot.itemId] : null;
+    const potCfg = potDef?.consumable?.potion;
+    if (potCfg && (potCfg.scope === 'combat' || potCfg.scope === 'all')) {
+      const totalPotCharges = (potSlot.remainingCharges || 0) + getItemCount(state, potSlot.itemId) * potCfg.charges;
+      if (totalPotCharges > 0 && totalPotCharges < safeKills) {
+        safeKills = totalPotCharges;
+        if (state.settings?.autoRetreatOnLowFood) {
+          summary.retreated = true;
+          summary.retreatReason = 'potion_exhausted';
+        }
+      }
+    }
+
     if (sample.avgDamagePerKill > 0) {
       const hpBuffer = Math.max(0, state.player.hp - autoEatLine);
       const totalFoodHeal = ownedFood * foodHealAmount;
       const maxSustainableKills = Math.floor((hpBuffer + totalFoodHeal) / sample.avgDamagePerKill);
 
-      if (maxSustainableKills < timeKills) {
+      if (maxSustainableKills < safeKills) {
         safeKills = Math.max(0, maxSustainableKills);
         if (state.settings?.autoRetreatOnLowFood) {
           summary.retreated = true;
@@ -632,6 +688,11 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     }
 
     if (safeKills > 0) {
+      const potRes = consumePotionCharges(state, 'combat', safeKills, gameData);
+      if (potRes.bottlesConsumed > 0 && potRes.itemId) {
+        summary.consumedItems[potRes.itemId] = (summary.consumedItems[potRes.itemId] || 0) + potRes.bottlesConsumed;
+      }
+
       const totalXp = monster.combatXp * safeKills;
       const xpRes = addSkillXp(state, 'combat', totalXp);
       summary.xpGained = totalXp;
@@ -688,14 +749,18 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
       if (monster.isBoss && !state.progression.defeatedBosses.includes(monster.id)) {
         state.progression.defeatedBosses.push(monster.id);
         summary.bossFirstDefeated = true;
+        summary.bossDefeatedId = monster.id;
       }
       summary.unlockedLayers = checkLayerUnlocks(state, gameData);
     }
 
     // 結算後 HP 要反映實際承傷與進食，否則口糧白吃、血量白掉
+    const postStats = derivePlayerStats(state, gameData);
     if (safeKills > 0 && sample.avgDamagePerKill > 0) {
       const endHp = state.player.hp - safeKills * sample.avgDamagePerKill + foodNeeded * foodHealAmount;
-      state.player.hp = Math.max(1, Math.min(playerStats.maxHp, Math.round(endHp)));
+      state.player.hp = Math.max(1, Math.min(postStats.maxHp, Math.round(endHp)));
+    } else if (state.player.hp > postStats.maxHp) {
+      state.player.hp = postStats.maxHp;
     }
 
     if (summary.retreated) {

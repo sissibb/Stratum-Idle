@@ -269,5 +269,283 @@
       "hazardResist": { "heat": 10, "toxin": 6 },
       "maxAffixes": 0
     }
+  },
+  "ore_sulfur_crystal": {
+    "id": "ore_sulfur_crystal",
+    "name": "硫磺結晶",
+    "category": "material",
+    "subCategory": "ore",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 14
+  },
+  "ore_magma_iron": {
+    "id": "ore_magma_iron",
+    "name": "熔岩鐵礦",
+    "category": "material",
+    "subCategory": "ore",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 22
+  },
+  "mat_ash_herb": {
+    "id": "mat_ash_herb",
+    "name": "灰燼草",
+    "category": "material",
+    "subCategory": "herb",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 15
+  },
+  "mat_ember_moss": {
+    "id": "mat_ember_moss",
+    "name": "火紋苔",
+    "category": "material",
+    "subCategory": "herb",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 18
+  },
+  "mat_pyro_core": {
+    "id": "mat_pyro_core",
+    "name": "炎核碎片",
+    "category": "material",
+    "subCategory": "monster_part",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 55
+  },
+  "food_ember_broth": {
+    "id": "food_ember_broth",
+    "name": "熾熱藥湯",
+    "category": "consumable",
+    "subCategory": "food",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 58,
+    "consumable": { "healAmount": 135, "buff": null }
+  },
+  "food_magma_roast": {
+    "id": "food_magma_roast",
+    "name": "熔岩炙肉",
+    "category": "consumable",
+    "subCategory": "food",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 95,
+    "consumable": { "healAmount": 200, "buff": null }
+  },
+  "pot_heat_ward": {
+    "id": "pot_heat_ward",
+    "name": "耐熱秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 1,
+    "stackable": true,
+    "sellPrice": 32,
+    "consumable": {
+      "potion": {
+        "charges": 25,
+        "scope": "combat",
+        "effects": { "hazardResist": { "heat": 15 } }
+      }
+    }
+  },
+  "pot_swift_hands": {
+    "id": "pot_swift_hands",
+    "name": "疾行秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 1,
+    "stackable": true,
+    "sellPrice": 28,
+    "consumable": {
+      "potion": {
+        "charges": 30,
+        "scope": "skill",
+        "effects": { "actionSpeedBonus": 0.15 }
+      }
+    }
+  },
+  "pot_focus_brew": {
+    "id": "pot_focus_brew",
+    "name": "凝神秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 1,
+    "stackable": true,
+    "sellPrice": 38,
+    "consumable": {
+      "potion": {
+        "charges": 20,
+        "scope": "combat",
+        "effects": { "attack": 6, "accuracy": 0.05, "critChance": 0.08 }
+      }
+    }
+  },
+  "pot_iron_skin": {
+    "id": "pot_iron_skin",
+    "name": "鐵壁秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 62,
+    "consumable": {
+      "potion": {
+        "charges": 25,
+        "scope": "combat",
+        "effects": { "defense": 10, "maxHp": 40, "hazardResist": { "heat": 10 } }
+      }
+    }
+  },
+  "pot_flame_elixir": {
+    "id": "pot_flame_elixir",
+    "name": "炎核秘藥",
+    "category": "consumable",
+    "subCategory": "potion",
+    "tier": 2,
+    "stackable": true,
+    "sellPrice": 120,
+    "consumable": {
+      "potion": {
+        "charges": 30,
+        "scope": "all",
+        "effects": { "attack": 12, "defense": 8, "hazardResist": { "heat": 25 }, "actionSpeedBonus": 0.2 }
+      }
+    }
+  },
+  "eq_magma_greatsword": {
+    "id": "eq_magma_greatsword",
+    "name": "熔岩重劍",
+    "category": "equipment",
+    "subCategory": "weapon",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 210,
+    "equipment": {
+      "slot": "weapon",
+      "stats": {
+        "attack": 34,
+        "defense": 3,
+        "maxHp": 20,
+        "attackSpeedMs": 2100,
+        "accuracy": 0.06,
+        "evasion": 0.01,
+        "critChance": 0.1
+      },
+      "hazardResist": { "heat": 6 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_sulfur_helm": {
+    "id": "eq_sulfur_helm",
+    "name": "硫鋼頭盔",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 145,
+    "equipment": {
+      "slot": "head",
+      "stats": {
+        "attack": 2,
+        "defense": 9,
+        "maxHp": 35,
+        "accuracy": 0.04,
+        "evasion": 0.01,
+        "critChance": 0.02
+      },
+      "hazardResist": { "heat": 10 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_magma_plate": {
+    "id": "eq_magma_plate",
+    "name": "熔鋼胸甲",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 230,
+    "equipment": {
+      "slot": "body",
+      "stats": {
+        "attack": 3,
+        "defense": 16,
+        "maxHp": 75,
+        "accuracy": 0.02,
+        "evasion": 0.02,
+        "critChance": 0.02
+      },
+      "hazardResist": { "heat": 14, "shock": 4 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_ember_gauntlets": {
+    "id": "eq_ember_gauntlets",
+    "name": "餘燼護手",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 140,
+    "equipment": {
+      "slot": "hands",
+      "stats": {
+        "attack": 8,
+        "defense": 6,
+        "maxHp": 25,
+        "accuracy": 0.06,
+        "evasion": 0.03,
+        "critChance": 0.06
+      },
+      "hazardResist": { "heat": 8 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_ash_greaves": {
+    "id": "eq_ash_greaves",
+    "name": "灰燼戰靴",
+    "category": "equipment",
+    "subCategory": "armor",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 150,
+    "equipment": {
+      "slot": "feet",
+      "stats": {
+        "attack": 0,
+        "defense": 7,
+        "maxHp": 35,
+        "accuracy": 0.02,
+        "evasion": 0.1,
+        "critChance": 0.02
+      },
+      "hazardResist": { "heat": 8, "shock": 4 },
+      "maxAffixes": 0
+    }
+  },
+  "eq_pyro_signet": {
+    "id": "eq_pyro_signet",
+    "name": "炎核徽記",
+    "category": "equipment",
+    "subCategory": "accessory",
+    "tier": 2,
+    "stackable": false,
+    "sellPrice": 280,
+    "equipment": {
+      "slot": "accessory",
+      "stats": {
+        "attack": 10,
+        "defense": 9,
+        "maxHp": 55,
+        "accuracy": 0.05,
+        "evasion": 0.04,
+        "critChance": 0.08
+      },
+      "hazardResist": { "heat": 15, "shock": 8 },
+      "maxAffixes": 0
+    }
   }
 }

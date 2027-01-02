@@ -220,5 +220,265 @@
       { "itemId": "mat_cave_berry", "qty": 1 }
     ],
     "outputs": [{ "itemId": "food_crab_chowder", "qty": 1, "chance": 1.0 }]
+  },
+  "mine_sulfur_crystal": {
+    "id": "mine_sulfur_crystal",
+    "skillId": "mining",
+    "layerId": "layer_2",
+    "name": "開採硫磺晶脈",
+    "reqLevel": 6,
+    "baseTimeMs": 3800,
+    "xp": 48,
+    "masteryXp": 22,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "ore_sulfur_crystal", "qty": 1, "chance": 1.0 },
+      { "itemId": "ore_moss_copper", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "mine_magma_iron": {
+    "id": "mine_magma_iron",
+    "skillId": "mining",
+    "layerId": "layer_2",
+    "name": "開採熔岩鐵脈",
+    "reqLevel": 9,
+    "baseTimeMs": 4400,
+    "xp": 74,
+    "masteryXp": 30,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "ore_magma_iron", "qty": 1, "chance": 1.0 },
+      { "itemId": "ore_sulfur_crystal", "qty": 1, "chance": 0.3 }
+    ]
+  },
+  "forage_ash_herb": {
+    "id": "forage_ash_herb",
+    "skillId": "foraging",
+    "layerId": "layer_2",
+    "name": "採集灰燼草",
+    "reqLevel": 6,
+    "baseTimeMs": 3400,
+    "xp": 44,
+    "masteryXp": 20,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "mat_ash_herb", "qty": 1, "chance": 1.0 },
+      { "itemId": "mat_ember_moss", "qty": 1, "chance": 0.2 }
+    ]
+  },
+  "forage_ember_moss": {
+    "id": "forage_ember_moss",
+    "skillId": "foraging",
+    "layerId": "layer_2",
+    "name": "採集火紋苔",
+    "reqLevel": 9,
+    "baseTimeMs": 3800,
+    "xp": 66,
+    "masteryXp": 28,
+    "inputs": [],
+    "outputs": [
+      { "itemId": "mat_ember_moss", "qty": 1, "chance": 1.0 },
+      { "itemId": "mat_ash_herb", "qty": 1, "chance": 0.25 }
+    ]
+  },
+  "smith_sulfur_helm": {
+    "id": "smith_sulfur_helm",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鍛造硫鋼頭盔",
+    "reqLevel": 7,
+    "baseTimeMs": 4800,
+    "xp": 115,
+    "masteryXp": 45,
+    "inputs": [
+      { "itemId": "ore_sulfur_crystal", "qty": 5 },
+      { "itemId": "ore_moss_copper", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_sulfur_helm", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_ember_gauntlets": {
+    "id": "smith_ember_gauntlets",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鍛造餘燼護手",
+    "reqLevel": 8,
+    "baseTimeMs": 4600,
+    "xp": 125,
+    "masteryXp": 48,
+    "inputs": [
+      { "itemId": "ore_sulfur_crystal", "qty": 4 },
+      { "itemId": "mat_ember_moss", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_ember_gauntlets", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_ash_greaves": {
+    "id": "smith_ash_greaves",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鍛造灰燼戰靴",
+    "reqLevel": 9,
+    "baseTimeMs": 4800,
+    "xp": 140,
+    "masteryXp": 52,
+    "inputs": [
+      { "itemId": "ore_magma_iron", "qty": 4 },
+      { "itemId": "mat_ash_herb", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_ash_greaves", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_magma_greatsword": {
+    "id": "smith_magma_greatsword",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鍛造熔岩重劍",
+    "reqLevel": 10,
+    "baseTimeMs": 5400,
+    "xp": 175,
+    "masteryXp": 60,
+    "inputs": [
+      { "itemId": "ore_magma_iron", "qty": 6 },
+      { "itemId": "ore_sulfur_crystal", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_magma_greatsword", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_magma_plate": {
+    "id": "smith_magma_plate",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鍛造熔鋼胸甲",
+    "reqLevel": 11,
+    "baseTimeMs": 5800,
+    "xp": 210,
+    "masteryXp": 68,
+    "inputs": [
+      { "itemId": "ore_magma_iron", "qty": 8 },
+      { "itemId": "ore_sulfur_crystal", "qty": 5 }
+    ],
+    "outputs": [{ "itemId": "eq_magma_plate", "qty": 1, "chance": 1.0 }]
+  },
+  "smith_pyro_signet": {
+    "id": "smith_pyro_signet",
+    "skillId": "smithing",
+    "layerId": "layer_2",
+    "name": "鑄造炎核徽記",
+    "reqLevel": 12,
+    "baseTimeMs": 6000,
+    "xp": 260,
+    "masteryXp": 80,
+    "inputs": [
+      { "itemId": "mat_pyro_core", "qty": 3 },
+      { "itemId": "ore_magma_iron", "qty": 4 }
+    ],
+    "outputs": [{ "itemId": "eq_pyro_signet", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_ember_broth": {
+    "id": "cook_ember_broth",
+    "skillId": "cooking",
+    "layerId": "layer_2",
+    "name": "熬煮熾熱藥湯",
+    "reqLevel": 6,
+    "baseTimeMs": 3600,
+    "xp": 68,
+    "masteryXp": 28,
+    "inputs": [
+      { "itemId": "mat_ash_herb", "qty": 2 },
+      { "itemId": "mat_ember_moss", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "food_ember_broth", "qty": 1, "chance": 1.0 }]
+  },
+  "cook_magma_roast": {
+    "id": "cook_magma_roast",
+    "skillId": "cooking",
+    "layerId": "layer_2",
+    "name": "炙烤熔岩肉排",
+    "reqLevel": 10,
+    "baseTimeMs": 4200,
+    "xp": 110,
+    "masteryXp": 42,
+    "inputs": [
+      { "itemId": "mat_pyro_core", "qty": 1 },
+      { "itemId": "mat_ember_moss", "qty": 2 },
+      { "itemId": "mat_ash_herb", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "food_magma_roast", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_swift_hands": {
+    "id": "alch_swift_hands",
+    "skillId": "alchemy",
+    "layerId": "layer_1",
+    "name": "調配疾行秘藥",
+    "reqLevel": 1,
+    "baseTimeMs": 3200,
+    "xp": 26,
+    "masteryXp": 15,
+    "inputs": [
+      { "itemId": "mat_slime_gel", "qty": 1 },
+      { "itemId": "mat_cave_berry", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "pot_swift_hands", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_heat_ward": {
+    "id": "alch_heat_ward",
+    "skillId": "alchemy",
+    "layerId": "layer_1",
+    "name": "調配耐熱秘藥",
+    "reqLevel": 2,
+    "baseTimeMs": 3600,
+    "xp": 38,
+    "masteryXp": 20,
+    "inputs": [
+      { "itemId": "mat_slime_gel", "qty": 1 },
+      { "itemId": "mat_glow_shroom", "qty": 2 },
+      { "itemId": "ore_moss_copper", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "pot_heat_ward", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_focus_brew": {
+    "id": "alch_focus_brew",
+    "skillId": "alchemy",
+    "layerId": "layer_1",
+    "name": "調配凝神秘藥",
+    "reqLevel": 4,
+    "baseTimeMs": 3800,
+    "xp": 52,
+    "masteryXp": 24,
+    "inputs": [
+      { "itemId": "mat_slime_gel", "qty": 2 },
+      { "itemId": "mat_glow_shroom", "qty": 2 },
+      { "itemId": "mat_cave_berry", "qty": 1 }
+    ],
+    "outputs": [{ "itemId": "pot_focus_brew", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_iron_skin": {
+    "id": "alch_iron_skin",
+    "skillId": "alchemy",
+    "layerId": "layer_2",
+    "name": "調配鐵壁秘藥",
+    "reqLevel": 6,
+    "baseTimeMs": 4200,
+    "xp": 82,
+    "masteryXp": 34,
+    "inputs": [
+      { "itemId": "mat_slime_gel", "qty": 2 },
+      { "itemId": "ore_sulfur_crystal", "qty": 2 },
+      { "itemId": "mat_ash_herb", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "pot_iron_skin", "qty": 1, "chance": 1.0 }]
+  },
+  "alch_flame_elixir": {
+    "id": "alch_flame_elixir",
+    "skillId": "alchemy",
+    "layerId": "layer_2",
+    "name": "煉製炎核秘藥",
+    "reqLevel": 10,
+    "baseTimeMs": 4800,
+    "xp": 145,
+    "masteryXp": 55,
+    "inputs": [
+      { "itemId": "mat_pyro_core", "qty": 1 },
+      { "itemId": "mat_ember_moss", "qty": 2 },
+      { "itemId": "ore_sulfur_crystal", "qty": 2 }
+    ],
+    "outputs": [{ "itemId": "pot_flame_elixir", "qty": 1, "chance": 1.0 }]
   }
 }

@@ -6,6 +6,8 @@ import {
   unequipSlot,
   sellItem,
   derivePlayerStats,
+  setPotionSlot,
+  spendMasteryPoolOnRecipe,
   addQueueItem,
   updateQueueItem,
   removeQueueItem,
@@ -32,6 +34,7 @@ const SKILL_NAMES = {
   foraging: '生態採集',
   smithing: '精煉鍛造',
   cooking: '營地烹飪',
+  alchemy: '秘藥鍊金',
   combat: '深淵探索',
 };
 
@@ -283,9 +286,46 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     },
 
     setFoodSlot(itemId) {
-      if (itemId && !gameData.items[itemId]?.consumable) return;
+      if (itemId && !gameData.items[itemId]?.consumable?.healAmount) return;
       state.player.foodSlot.itemId = itemId || null;
       notify();
+    },
+
+    setPotionSlot(itemId) {
+      const res = setPotionSlot(state, itemId || null, gameData);
+      if (!res.ok) {
+        pushNotification('無效的秘藥項目。', 'warn');
+      } else if (!itemId) {
+        pushNotification('已卸下秘藥槽。', 'info');
+      } else {
+        const name = gameData.items[itemId]?.name || itemId;
+        pushNotification(
+          res.remainingCharges > 0
+            ? `🧪 已裝備「${name}」（剩餘 ${res.remainingCharges} 次）`
+            : `🧪 已指定「${name}」（庫存為 0，鍊製後自動生效）`,
+          res.remainingCharges > 0 ? 'success' : 'warn'
+        );
+      }
+      notify();
+      return res;
+    },
+
+    spendMasteryPool(skillId, recipeId) {
+      const res = spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData);
+      if (!res.ok) {
+        const msg =
+          res.reason === 'max_level'
+            ? '此配方熟練度已達上限。'
+            : res.reason === 'insufficient_pool'
+              ? `熟練公共池不足（需要 ${Math.ceil(res.needed)} XP）。`
+              : '無法灌注熟練度。';
+        pushNotification(msg, 'warn');
+      } else {
+        const rName = gameData.recipes[recipeId]?.name || recipeId;
+        pushNotification(`★ 已從公共池灌注，「${rName}」熟練度升至 Lv.${res.newMasteryLevel}！`, 'success');
+      }
+      notify();
+      return res;
     },
 
     setAutoEatThreshold(ratio) {
@@ -334,6 +374,10 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
             pushNotification(`✨ ${name} 提升至 Lv.${state.skills[skillId].level}！`, 'success');
           }
         }
+        if (res.potionExhausted) {
+          const pName = gameData.items[res.potionExhausted]?.name || res.potionExhausted;
+          pushNotification(`🧪 秘藥「${pName}」已全部耗盡。`, 'warn');
+        }
         for (const qEv of res.queueEvents || []) {
           const rName = qEv.recipeId ? gameData.recipes[qEv.recipeId]?.name || qEv.recipeId : '';
           if (qEv.type === 'switched') {
@@ -363,12 +407,17 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
         if (res.levelsGained > 0) {
           pushNotification(`✨ 深淵探索提升至 Lv.${state.skills.combat.level}！`, 'success');
         }
+        if (res.potionExhausted) {
+          const pName = gameData.items[res.potionExhausted]?.name || res.potionExhausted;
+          pushNotification(`🧪 秘藥「${pName}」已全部耗盡，請注意抗性與戰力！`, 'warn');
+        }
         if (res.bossFirstDefeated) {
-          pushNotification('🎉 首次擊敗守門首領「苔甲巨蟹」！', 'success');
+          const bossName = gameData.monsters[res.bossDefeatedId]?.name || '守門首領';
+          pushNotification(`🎉 首次擊敗守門首領「${bossName}」！`, 'success');
         }
         for (const layerId of res.unlockedLayers) {
           const layer = gameData.layers[layerId];
-          pushNotification(`🔓 已解鎖新層界標記：第 ${layer.order} 層「${layer.name}」！`, 'success');
+          pushNotification(`🔓 已解鎖新層界：第 ${layer.order} 層「${layer.name}」！`, 'success');
         }
         if (res.playerDied) {
           pushNotification('生命耗盡，已緊急撤回營地休整。', 'danger');

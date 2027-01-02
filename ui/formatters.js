@@ -1,9 +1,10 @@
 export const SKILL_META = {
-  mining: { name: '地質勘探', icon: '⛏️', desc: '開採深淵岩壁的礦脈，獲取鍛造金屬素材。' },
-  foraging: { name: '生態採集', icon: '🍄', desc: '採伐苔林木與洞窟菌菇，供應鍛造與烹飪。' },
-  smithing: { name: '精煉鍛造', icon: '🔨', desc: '將礦石與木材鍛造成武器、防具與護符。' },
-  cooking: { name: '營地烹飪', icon: '🍲', desc: '烹煮口糧以在戰鬥中自動進食回復生命。' },
-  combat: { name: '深淵探索', icon: '⚔️', desc: '討伐層界魔物與守門首領，開拓更深層界。' },
+  mining: { name: '地質勘探', shortName: '採礦', icon: '⛏️', desc: '開採深淵岩壁的礦脈，獲取鍛造與鍊金礦物。' },
+  foraging: { name: '生態採集', shortName: '採集', icon: '🍄', desc: '採伐苔林木與洞窟草藥，供應鍛造、烹飪與鍊金。' },
+  smithing: { name: '精煉鍛造', shortName: '鍛造', icon: '🔨', desc: '將礦石與素材鍛造成各層武器、防具與耐抗護符。' },
+  cooking: { name: '營地烹飪', shortName: '烹飪', icon: '🍲', desc: '烹煮口糧以在戰鬥中自動進食回復生命。' },
+  alchemy: { name: '秘藥鍊金', shortName: '鍊金', icon: '🧪', desc: '提煉史萊姆凝膠與深層藥草，調製抗性、加速與戰鬥秘藥。' },
+  combat: { name: '深淵探索', shortName: '探勘', icon: '⚔️', desc: '討伐層界魔物與守門首領，開拓更深層界。' },
 };
 
 export const SLOT_LABELS = {
@@ -18,15 +19,21 @@ export const SLOT_LABELS = {
 export const CATEGORY_LABELS = {
   all: '全部',
   material: '素材',
-  consumable: '口糧',
+  consumable: '口糧／秘藥',
   equipment: '裝備',
 };
 
 export const RESIST_META = {
   heat: { name: '高溫抗性', icon: '🔥', note: '第 2 層硫磺熔洞門檻 25' },
   toxin: { name: '毒霧抗性', icon: '☠️', note: '減免毒霧屬性傷害' },
-  shock: { name: '雷蝕抗性', icon: '⚡', note: 'V0.3 齒輪廢都預留' },
+  shock: { name: '雷蝕抗性', icon: '⚡', note: '第 3 層齒輪廢都門檻 30（V0.3）' },
   void: { name: '虛空抗性', icon: '🌑', note: 'V0.4 深層裂隙預留' },
+};
+
+export const POTION_SCOPE_LABELS = {
+  skill: '生活技能',
+  combat: '深淵戰鬥',
+  all: '全領域',
 };
 
 export const DAMAGE_TYPE_META = {
@@ -162,6 +169,31 @@ export function computeEquipDiff(candidateEquip, currentEquip) {
   }
 
   return diffs;
+}
+
+/**
+ * 格式化秘藥效果摘要（含適用範圍與單瓶使用次數）
+ */
+export function formatPotionEffects(potion = {}) {
+  const eff = potion.effects || {};
+  const parts = [];
+  if (eff.actionSpeedBonus) parts.push(`動作耗時 -${Math.round(eff.actionSpeedBonus * 100)}%`);
+  if (eff.attack) parts.push(`攻 +${eff.attack}`);
+  if (eff.defense) parts.push(`防 +${eff.defense}`);
+  if (eff.maxHp) parts.push(`血 +${eff.maxHp}`);
+  if (eff.accuracy) parts.push(`命中 ${formatPct(eff.accuracy, true)}`);
+  if (eff.evasion) parts.push(`迴避 ${formatPct(eff.evasion, true)}`);
+  if (eff.critChance) parts.push(`暴擊 ${formatPct(eff.critChance, true)}`);
+  for (const [k, v] of Object.entries(eff.hazardResist || {})) {
+    if (!v) continue;
+    const meta = RESIST_META[k];
+    parts.push(`${meta ? meta.icon + meta.name.slice(0, 2) : k} +${v}`);
+  }
+  const scopeLabel = POTION_SCOPE_LABELS[potion.scope] || '';
+  const chargesLabel = potion.charges ? `每瓶 ${potion.charges} 次` : '';
+  return [parts.join(' ｜ '), scopeLabel && chargesLabel ? `(${scopeLabel}・${chargesLabel})` : '']
+    .filter(Boolean)
+    .join(' ');
 }
 
 export function escapeHtml(str) {
