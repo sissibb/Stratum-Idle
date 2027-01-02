@@ -83,6 +83,8 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     inventoryFilter: 'all',
     inventoryTierFilter: 'all',
     equipPickerSlot: null,
+    masteryModalSkillId: null,
+    masterySafeLock: true,
     showOfflineModal: Boolean(offlineSummary),
     showSaveModal: false,
   };
@@ -150,7 +152,7 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     getSnapshot,
 
     setTab(tab) {
-      uiState = { ...uiState, activeTab: tab, equipPickerSlot: null };
+      uiState = { ...uiState, activeTab: tab, equipPickerSlot: null, masteryModalSkillId: null };
       notify();
     },
 
@@ -183,7 +185,17 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
     },
 
     setEquipPickerSlot(slot) {
-      uiState = { ...uiState, equipPickerSlot: slot || null };
+      uiState = { ...uiState, equipPickerSlot: slot || null, masteryModalSkillId: null };
+      notify();
+    },
+
+    setMasteryModalSkill(skillId) {
+      uiState = { ...uiState, masteryModalSkillId: skillId || null, equipPickerSlot: null };
+      notify();
+    },
+
+    setMasterySafeLock(enabled) {
+      uiState = { ...uiState, masterySafeLock: Boolean(enabled) };
       notify();
     },
 
@@ -351,19 +363,26 @@ export function createStore(gameData, { storage = globalThis.localStorage, nowFn
       return res;
     },
 
-    spendMasteryPool(skillId, recipeId) {
-      const res = spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData);
+    spendMasteryPool(skillId, recipeId, levels = 1, { respectSafeFloor = uiState.masterySafeLock } = {}) {
+      const res = spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData, {
+        levels,
+        respectSafeFloor,
+      });
       if (!res.ok) {
         const msg =
           res.reason === 'max_level'
             ? '此配方熟練度已達上限。'
-            : res.reason === 'insufficient_pool'
-              ? `熟練公共池不足（需要 ${Math.ceil(res.needed)} XP）。`
-              : '無法灌注熟練度。';
+            : res.reason === 'below_milestone'
+              ? `🛡️ 已由安全線攔截：花費 ${Math.ceil(res.needed).toLocaleString()} XP 會跌破 ${res.droppedMilestone} 里程碑（安全可用 ${res.safeSpendableXp.toLocaleString()} XP）。`
+              : res.reason === 'insufficient_pool'
+                ? `熟練公共池不足（需要 ${Math.ceil(res.needed).toLocaleString()} XP）。`
+                : '無法灌注熟練度。';
         pushNotification(msg, 'warn');
       } else {
         const rName = gameData.recipes[recipeId]?.name || recipeId;
-        pushNotification(`★ 已從公共池灌注，「${rName}」熟練度升至 Lv.${res.newMasteryLevel}！`, 'success');
+        const lvTxt = res.levelsGained > 1 ? `連升 ${res.levelsGained} 級至 Lv.${res.newMasteryLevel}` : `升至 Lv.${res.newMasteryLevel}`;
+        const dropTxt = res.droppedMilestone ? `（已跌破 ${res.droppedMilestone} 里程碑）` : '';
+        pushNotification(`★ 已從公共池灌注，「${rName}」熟練度${lvTxt}！${dropTxt}`, res.droppedMilestone ? 'warn' : 'success');
       }
       notify();
       return res;

@@ -635,9 +635,38 @@ export function consumePotionCharges(state, scopeNeeded, count, gameData) {
 }
 
 /**
- * 消耗技能熟練公共池 XP，為指定配方提升 1 級熟練度
+ * 計算將某配方熟練度提升 N 級所需的熟練公共池 XP（上限 MAX_LEVEL）
  */
-export function spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData) {
+export function calcMasteryLevelUpCost(masteryEntry, levels = 1) {
+  const startLevel = Math.max(1, Math.min(MAX_LEVEL, Math.floor(masteryEntry?.level || 1)));
+  const startXp = Math.max(0, masteryEntry?.xp || 0);
+  const want = Math.max(1, Math.floor(levels || 1));
+  const levelsToGain = Math.min(want, MAX_LEVEL - startLevel);
+  if (levelsToGain <= 0) {
+    return { levelsToGain: 0, costXp: 0, targetLevel: startLevel };
+  }
+
+  let costXp = Math.max(1, masteryXpForNextLevel(startLevel) - startXp);
+  for (let i = 1; i < levelsToGain; i += 1) {
+    costXp += masteryXpForNextLevel(startLevel + i);
+  }
+  return {
+    levelsToGain,
+    costXp,
+    targetLevel: startLevel + levelsToGain,
+  };
+}
+
+/**
+ * 消耗技能熟練公共池 XP，為指定配方提升 1 級或多級熟練度（支援里程碑安全線保護）
+ */
+export function spendMasteryPoolOnRecipe(
+  state,
+  skillId,
+  recipeId,
+  gameData,
+  { levels = 1, respectSafeFloor = false } = {}
+) {
   const recipe = gameData?.recipes?.[recipeId];
   if (!recipe || recipe.skillId !== skillId) {
     return { ok: false, reason: 'invalid_recipe' };
@@ -650,16 +679,43 @@ export function spendMasteryPoolOnRecipe(state, skillId, recipeId, gameData) {
     return { ok: false, reason: 'max_level' };
   }
 
-  const needed = Math.max(1, masteryXpForNextLevel(entry.level) - entry.xp);
-  if ((skill.masteryPoolXp || 0) < needed) {
-    return { ok: false, reason: 'insufficient_pool', needed };
+  const { levelsToGain, costXp, targetLevel } = calcMasteryLevelUpCost(entry, levels);
+  if (levelsToGain <= 0) {
+    return { ok: false, reason: 'max_level' };
   }
 
-  skill.masteryPoolXp = Math.max(0, skill.masteryPoolXp - needed);
-  entry.level += 1;
+  const poolBefore = skill.masteryPoolXp || 0;
+  if (poolBefore < costXp) {
+    return { ok: false, reason: 'insufficient_pool', needed: costXp };
+  }
+
+  const bonusesBefore = getMasteryPoolBonuses(state, skillId, gameData);
+  const poolAfter = Math.max(0, poolBefore - costXp);
+  const willDropBelowMilestone = Boolean(
+    bonusesBefore.activeMilestone && poolAfter < bonusesBefore.safeFloorXp
+  );
+
+  if (respectSafeFloor && willDropBelowMilestone) {
+    return {
+      ok: false,
+      reason: 'below_milestone',
+      needed: costXp,
+      safeSpendableXp: bonusesBefore.safeSpendableXp,
+      droppedMilestone: bonusesBefore.activeMilestone.label,
+    };
+  }
+
+  skill.masteryPoolXp = poolAfter;
+  entry.level = targetLevel;
   entry.xp = 0;
 
-  return { ok: true, newMasteryLevel: entry.level, spentXp: needed };
+  return {
+    ok: true,
+    newMasteryLevel: entry.level,
+    levelsGained: levelsToGain,
+    spentXp: costXp,
+    droppedMilestone: willDropBelowMilestone ? bonusesBefore.activeMilestone.label : null,
+  };
 }
 
 /**

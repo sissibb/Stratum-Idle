@@ -39,10 +39,23 @@ export function getMasteryPoolBonuses(state, skillId, gameData) {
   const poolXp = Math.max(0, state?.skills?.[skillId]?.masteryPoolXp || 0);
   const cap = getMasteryPoolCap(skillId, gameData);
   const ratio = Math.min(1, poolXp / cap);
+
+  let activeMilestone = null;
+  for (const ms of MASTERY_POOL_MILESTONES) {
+    if (ratio >= ms.threshold) activeMilestone = ms;
+  }
+  const activeThreshold = activeMilestone ? activeMilestone.threshold : 0;
+  const safeFloorXp = activeMilestone ? Math.ceil(cap * activeThreshold) : 0;
+  const safeSpendableXp = Math.max(0, Math.floor(poolXp - safeFloorXp));
+
   return {
     poolXp,
     cap,
     ratio,
+    activeMilestone,
+    activeThreshold,
+    safeFloorXp,
+    safeSpendableXp,
     speedBonus: ratio >= 0.1 ? 0.05 : 0,
     xpMultiplier: ratio >= 0.25 ? 1.1 : 1.0,
     preserveChance: ratio >= 0.5 ? 0.1 : 0,
