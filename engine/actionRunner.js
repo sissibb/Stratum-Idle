@@ -311,12 +311,36 @@ export function addRecipeMasteryXp(state, skillId, recipeId, masteryXpGain) {
   return { masteryLevelsGained, poolGained };
 }
 
+export const MAX_QUEUE_LENGTH = 20;
+export const QUEUE_MODES = ['count', 'max', 'infinite'];
+const LIFE_SKILL_SET = new Set(['mining', 'foraging', 'smithing', 'cooking']);
+
 /**
- * 開始一項生活技能動作
+ * 確保 state.actionQueue 存在且結構完整
  */
-export function startSkillAction(state, skillId, recipeId, gameData) {
+export function ensureActionQueue(state) {
+  if (!state.actionQueue || typeof state.actionQueue !== 'object') {
+    state.actionQueue = {
+      nextId: 1,
+      loop: false,
+      activeItemId: null,
+      items: [],
+    };
+  }
+  if (!Array.isArray(state.actionQueue.items)) state.actionQueue.items = [];
+  if (typeof state.actionQueue.nextId !== 'number' || state.actionQueue.nextId < 1) {
+    state.actionQueue.nextId = 1;
+  }
+  state.actionQueue.loop = Boolean(state.actionQueue.loop);
+  return state.actionQueue;
+}
+
+/**
+ * 檢查指定生活技能配方目前是否可執行
+ */
+export function canRunSkillRecipe(state, skillId, recipeId, gameData) {
   const recipe = gameData.recipes[recipeId];
-  if (!recipe || recipe.skillId !== skillId) {
+  if (!recipe || recipe.skillId !== skillId || !LIFE_SKILL_SET.has(skillId)) {
     return { ok: false, reason: 'invalid_recipe' };
   }
   const skill = state.skills[skillId];
@@ -331,6 +355,351 @@ export function startSkillAction(state, skillId, recipeId, gameData) {
   }
   if (!canFitRecipeOutputs(state, recipe, gameData)) {
     return { ok: false, reason: 'inventory_full' };
+  }
+  return { ok: true, recipe };
+}
+
+/**
+ * 計算配方效率與瓶頸指標（供 UI 顯示 /hr、原料可做次數與升級所需時間）
+ */
+export function calcRecipeMetrics(state, recipe) {
+  const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+  const actionsPerHour = 3600000 / actionTimeMs;
+  const xpPerHour = actionsPerHour * recipe.xp;
+
+  let inputLimit = null;
+  if (recipe.inputs && recipe.inputs.length > 0) {
+    inputLimit = Infinity;
+    for (const inp of recipe.inputs) {
+      const owned = getItemCount(state, inp.itemId);
+      inputLimit = Math.min(inputLimit, Math.floor(owned / inp.qty));
+    }
+    if (!Number.isFinite(inputLimit)) inputLimit = 0;
+  }
+  const maxDurationMs = inputLimit !== null ? inputLimit * actionTimeMs : null;
+
+  const skill = state.skills[recipe.skillId];
+  let actionsToNextLevel = 0;
+  let timeToNextLevelMs = 0;
+  if (skill && skill.level < MAX_LEVEL && recipe.xp > 0) {
+    const xpRemain = Math.max(0, xpForNextLevel(skill.level) - skill.xp);
+    actionsToNextLevel = Math.ceil(xpRemain / recipe.xp);
+    timeToNextLevelMs = actionsToNextLevel * actionTimeMs;
+  }
+
+  return {
+    actionTimeMs,
+    actionsPerHour,
+    xpPerHour,
+    inputLimit,
+    maxDurationMs,
+    actionsToNextLevel,
+    timeToNextLevelMs,
+  };
+}
+
+/**
+ * 取得目前正在執行的佇列項目（若非由佇列驅動則回傳 null）
+ */
+export function getActiveQueueItem(state) {
+  const queue = state.actionQueue;
+  if (!queue || !queue.activeItemId || state.activeAction?.type !== 'skill') {
+    return null;
+  }
+  return queue.items.find((item) => item.id === queue.activeItemId) || null;
+}
+
+/**
+ * 新增生活技能配方至動作佇列
+ */
+export function addQueueItem(state, { skillId, recipeId, mode = 'count', targetCount = 10 }, gameData) {
+  const queue = ensureActionQueue(state);
+  const recipe = gameData.recipes[recipeId];
+  if (!recipe || recipe.skillId !== skillId || !LIFE_SKILL_SET.has(skillId)) {
+    return { ok: false, reason: 'invalid_recipe' };
+  }
+  if (!state.progression.unlockedLayers.includes(recipe.layerId)) {
+    return { ok: false, reason: 'layer_locked' };
+  }
+  if (queue.items.length >= MAX_QUEUE_LENGTH) {
+    return { ok: false, reason: 'queue_full' };
+  }
+
+  const normalizedMode = QUEUE_MODES.includes(mode) ? mode : 'count';
+  const normalizedTarget =
+    normalizedMode === 'count'
+      ? Math.max(1, Math.min(999999, Math.floor(Number(targetCount) || 1)))
+      : null;
+
+  const item = {
+    id: `q_${queue.nextId++}`,
+    skillId,
+    recipeId,
+    mode: normalizedMode,
+    targetCount: normalizedTarget,
+    completedCount: 0,
+    lastSkipReason: null,
+  };
+  queue.items.push(item);
+  return { ok: true, item };
+}
+
+/**
+ * 修改佇列項目的模式或目標次數
+ */
+export function updateQueueItem(state, itemId, { mode, targetCount }) {
+  const queue = ensureActionQueue(state);
+  const item = queue.items.find((q) => q.id === itemId);
+  if (!item) return { ok: false, reason: 'not_found' };
+
+  if (mode !== undefined && QUEUE_MODES.includes(mode)) {
+    item.mode = mode;
+  }
+  if (item.mode === 'count') {
+    const raw = targetCount !== undefined ? targetCount : item.targetCount || 10;
+    item.targetCount = Math.max(1, Math.min(999999, Math.floor(Number(raw) || 1)));
+  } else {
+    item.targetCount = null;
+  }
+  item.lastSkipReason = null;
+  return { ok: true, item };
+}
+
+/**
+ * 移動佇列項目順序（direction: -1 上移 / +1 下移）
+ */
+export function moveQueueItem(state, itemId, direction) {
+  const queue = ensureActionQueue(state);
+  const idx = queue.items.findIndex((q) => q.id === itemId);
+  if (idx === -1) return { ok: false, reason: 'not_found' };
+  const targetIdx = idx + (direction < 0 ? -1 : 1);
+  if (targetIdx < 0 || targetIdx >= queue.items.length) {
+    return { ok: false, reason: 'out_of_bounds' };
+  }
+  const [moved] = queue.items.splice(idx, 1);
+  queue.items.splice(targetIdx, 0, moved);
+  return { ok: true };
+}
+
+/**
+ * 切換佇列循環開關
+ */
+export function setQueueLoop(state, enabled) {
+  const queue = ensureActionQueue(state);
+  queue.loop = Boolean(enabled);
+  return { ok: true, loop: queue.loop };
+}
+
+/**
+ * 清空佇列（若目前正在跑佇列則同步停止）
+ */
+export function clearQueue(state) {
+  const queue = ensureActionQueue(state);
+  if (queue.activeItemId) {
+    stopAction(state);
+  }
+  queue.items = [];
+  queue.activeItemId = null;
+  return { ok: true };
+}
+
+/**
+ * 內部共用：在指定候選索引順序中啟動第一個可執行的佇列項目
+ */
+function activateFirstRunnableFromIndices(state, indices, gameData) {
+  const queue = ensureActionQueue(state);
+  const events = [];
+  for (const idx of indices) {
+    const cand = queue.items[idx];
+    if (!cand) continue;
+    const check = canRunSkillRecipe(state, cand.skillId, cand.recipeId, gameData);
+    if (check.ok) {
+      cand.lastSkipReason = null;
+      if (cand.mode === 'count' && cand.completedCount >= cand.targetCount) {
+        cand.completedCount = 0;
+      }
+      state.activeAction = {
+        type: 'skill',
+        skillId: cand.skillId,
+        recipeId: cand.recipeId,
+        monsterId: null,
+        progressMs: 0,
+        combatState: null,
+      };
+      queue.activeItemId = cand.id;
+      events.push({
+        type: 'switched',
+        itemId: cand.id,
+        skillId: cand.skillId,
+        recipeId: cand.recipeId,
+      });
+      return { switched: true, item: cand, events };
+    }
+    cand.lastSkipReason = check.reason;
+    events.push({
+      type: 'skipped',
+      itemId: cand.id,
+      skillId: cand.skillId,
+      recipeId: cand.recipeId,
+      reason: check.reason,
+    });
+  }
+  return { switched: false, item: null, events };
+}
+
+/**
+ * 啟動動作佇列（遇原料不足／滿倉／等級不足自動跳下一項，全部無法執行才停機）
+ */
+export function startQueue(state, gameData, startFromItemId = null) {
+  const queue = ensureActionQueue(state);
+  if (queue.items.length === 0) {
+    return { ok: false, reason: 'queue_empty', events: [] };
+  }
+
+  let startIdx = 0;
+  if (startFromItemId) {
+    const found = queue.items.findIndex((q) => q.id === startFromItemId);
+    if (found >= 0) startIdx = found;
+  }
+
+  const indices = [];
+  for (let i = startIdx; i < queue.items.length; i += 1) indices.push(i);
+  if (queue.loop || startIdx > 0) {
+    for (let i = 0; i < startIdx; i += 1) indices.push(i);
+  }
+
+  const act = activateFirstRunnableFromIndices(state, indices, gameData);
+  if (act.switched) {
+    return { ok: true, item: act.item, events: act.events };
+  }
+
+  stopAction(state);
+  return { ok: false, reason: 'queue_blocked', events: act.events };
+}
+
+/**
+ * 移除佇列項目；若剛好移除正在執行中的項目，自動切到下一個可執行項目
+ */
+export function removeQueueItem(state, itemId, gameData) {
+  const queue = ensureActionQueue(state);
+  const idx = queue.items.findIndex((q) => q.id === itemId);
+  if (idx === -1) return { ok: false, reason: 'not_found' };
+
+  const wasActive = queue.activeItemId === itemId;
+  queue.items.splice(idx, 1);
+
+  if (wasActive) {
+    queue.activeItemId = null;
+    if (queue.items.length === 0) {
+      stopAction(state);
+    } else {
+      const indices = [];
+      for (let i = idx; i < queue.items.length; i += 1) indices.push(i);
+      for (let i = 0; i < idx; i += 1) indices.push(i);
+      const act = activateFirstRunnableFromIndices(state, indices, gameData);
+      if (!act.switched) {
+        stopAction(state);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * 當佇列中某項目完成目標或遇阻時，推進至下一個可執行項目（供線上 tick 與離線結算共用）
+ */
+export function advanceQueueAfterItem(state, finishedItemId, outcome, skipReason, gameData) {
+  const queue = ensureActionQueue(state);
+  const events = [];
+  const idx = queue.items.findIndex((q) => q.id === finishedItemId);
+
+  if (idx === -1) {
+    stopAction(state);
+    events.push({ type: 'queue_finished' });
+    return { switched: false, item: null, stoppedReason: 'queue_finished', events };
+  }
+
+  const item = queue.items[idx];
+  let nextStartIdx = idx;
+
+  if (outcome === 'completed') {
+    events.push({
+      type: 'completed',
+      itemId: item.id,
+      skillId: item.skillId,
+      recipeId: item.recipeId,
+    });
+    if (queue.loop) {
+      item.completedCount = 0;
+      item.lastSkipReason = null;
+      nextStartIdx = (idx + 1) % queue.items.length;
+    } else {
+      queue.items.splice(idx, 1);
+      nextStartIdx = idx;
+    }
+  } else {
+    item.lastSkipReason = skipReason || 'blocked';
+    events.push({
+      type: 'skipped',
+      itemId: item.id,
+      skillId: item.skillId,
+      recipeId: item.recipeId,
+      reason: item.lastSkipReason,
+    });
+    if (queue.loop) {
+      nextStartIdx = (idx + 1) % queue.items.length;
+    } else {
+      nextStartIdx = idx + 1;
+    }
+  }
+
+  if (queue.items.length === 0) {
+    stopAction(state);
+    events.push({ type: 'queue_finished' });
+    return { switched: false, item: null, stoppedReason: 'queue_finished', events };
+  }
+
+  const indices = [];
+  if (queue.loop) {
+    const count = outcome === 'skipped' ? queue.items.length - 1 : queue.items.length;
+    for (let offset = 0; offset < count; offset += 1) {
+      indices.push((nextStartIdx + offset) % queue.items.length);
+    }
+  } else {
+    for (let i = nextStartIdx; i < queue.items.length; i += 1) {
+      indices.push(i);
+    }
+    // 非循環模式若剛完成一項且前面曾有項目因缺料被略過，回頭檢查一次（例如先補完原料再回頭做前面的鍛造）
+    if (outcome === 'completed') {
+      for (let i = 0; i < nextStartIdx; i += 1) {
+        indices.push(i);
+      }
+    }
+  }
+
+  const act = activateFirstRunnableFromIndices(state, indices, gameData);
+  events.push(...act.events);
+  if (act.switched) {
+    return { switched: true, item: act.item, stoppedReason: null, events };
+  }
+
+  stopAction(state);
+  const stoppedReason = queue.items.length === 0 ? 'queue_finished' : 'queue_blocked';
+  events.push({ type: stoppedReason });
+  return { switched: false, item: null, stoppedReason, events };
+}
+
+/**
+ * 開始一項生活技能動作（直接手動啟動，暫停佇列追蹤但不刪除佇列項目）
+ */
+export function startSkillAction(state, skillId, recipeId, gameData) {
+  const check = canRunSkillRecipe(state, skillId, recipeId, gameData);
+  if (!check.ok) {
+    return { ok: false, reason: check.reason };
+  }
+
+  if (state.actionQueue) {
+    state.actionQueue.activeItemId = null;
   }
 
   state.activeAction = {
@@ -348,6 +717,9 @@ export function startSkillAction(state, skillId, recipeId, gameData) {
  * 停止目前所有掛機動作
  */
 export function stopAction(state) {
+  if (state.actionQueue) {
+    state.actionQueue.activeItemId = null;
+  }
   state.activeAction = {
     type: 'idle',
     skillId: null,
@@ -359,7 +731,7 @@ export function stopAction(state) {
 }
 
 /**
- * 推進生活技能線上 tick（純邏輯，可注入 rng）
+ * 推進生活技能線上 tick（支援佇列連續接續與剩餘時間延續，純邏輯，可注入 rng）
  */
 export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
   const result = {
@@ -370,93 +742,278 @@ export function tickSkillAction(state, dtMs, gameData, rng = Math.random) {
     gainedItems: {},
     consumedItems: {},
     stoppedReason: null,
+    completedRecipes: {},
+    skillXpBySkill: {},
+    levelsGainedBySkill: {},
+    completionEffects: [],
+    queueEvents: [],
   };
 
   if (state.activeAction.type !== 'skill' || dtMs <= 0) {
     return result;
   }
 
-  const recipe = gameData.recipes[state.activeAction.recipeId];
-  if (!recipe) {
-    stopAction(state);
-    result.stoppedReason = 'invalid_recipe';
-    return result;
-  }
+  let remainingMs = Math.floor(dtMs);
+  const maxTransitions = Math.max(100, (state.actionQueue?.items?.length || 1) * 10);
+  let transitions = 0;
 
-  if (!hasRecipeInputs(state, recipe)) {
-    stopAction(state);
-    result.stoppedReason = 'insufficient_inputs';
-    return result;
-  }
-  if (!canFitRecipeOutputs(state, recipe, gameData)) {
-    stopAction(state);
-    result.stoppedReason = 'inventory_full';
-    return result;
-  }
+  while (state.activeAction.type === 'skill' && transitions < maxTransitions) {
+    transitions += 1;
+    const activeQItem = getActiveQueueItem(state);
+    const recipe = gameData.recipes[state.activeAction.recipeId];
 
-  state.activeAction.progressMs += Math.floor(dtMs);
-
-  while (state.activeAction.type === 'skill') {
-    const actionTimeMs = getRecipeActionTimeMs(state, recipe);
-    if (state.activeAction.progressMs < actionTimeMs) {
-      break;
-    }
-
-    if (!hasRecipeInputs(state, recipe)) {
-      stopAction(state);
-      result.stoppedReason = 'insufficient_inputs';
-      break;
-    }
-    if (!canFitRecipeOutputs(state, recipe, gameData)) {
-      stopAction(state);
-      result.stoppedReason = 'inventory_full';
-      break;
-    }
-
-    state.activeAction.progressMs -= actionTimeMs;
-
-    for (const input of recipe.inputs || []) {
-      removeStackable(state, input.itemId, input.qty);
-      result.consumedItems[input.itemId] = (result.consumedItems[input.itemId] || 0) + input.qty;
-    }
-
-    for (const output of recipe.outputs || []) {
-      const rolled = output.chance >= 1.0 || rng() < output.chance;
-      if (!rolled) continue;
-
-      const itemDef = gameData.items[output.itemId];
-      if (!itemDef) continue;
-
-      if (itemDef.stackable) {
-        if (addStackable(state, output.itemId, output.qty)) {
-          result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + output.qty;
+    if (!recipe) {
+      if (activeQItem) {
+        const adv = advanceQueueAfterItem(state, activeQItem.id, 'skipped', 'invalid_recipe', gameData);
+        result.queueEvents.push(...adv.events);
+        if (!adv.switched) {
+          result.stoppedReason = adv.stoppedReason;
+          break;
         }
-      } else {
-        for (let i = 0; i < output.qty; i += 1) {
-          const uid = addEquipmentInstance(state, output.itemId);
-          if (uid) {
-            result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + 1;
+        continue;
+      }
+      stopAction(state);
+      result.stoppedReason = 'invalid_recipe';
+      break;
+    }
+
+    const preCheck = canRunSkillRecipe(state, recipe.skillId, recipe.id, gameData);
+    if (!preCheck.ok) {
+      if (activeQItem) {
+        const isMaxDone =
+          activeQItem.mode === 'max' &&
+          activeQItem.completedCount > 0 &&
+          (preCheck.reason === 'insufficient_inputs' || preCheck.reason === 'inventory_full');
+        const adv = advanceQueueAfterItem(
+          state,
+          activeQItem.id,
+          isMaxDone ? 'completed' : 'skipped',
+          preCheck.reason,
+          gameData
+        );
+        result.queueEvents.push(...adv.events);
+        if (!adv.switched) {
+          result.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+      stopAction(state);
+      result.stoppedReason = preCheck.reason;
+      break;
+    }
+
+    if (remainingMs > 0) {
+      state.activeAction.progressMs += remainingMs;
+      remainingMs = 0;
+    }
+
+    let switchedInLoop = false;
+    let tickRecipeGained = {};
+    let tickRecipeXp = 0;
+    let tickRecipeLevels = 0;
+    let tickRecipeMasteryLevels = 0;
+    let tickRecipeCompletions = 0;
+
+    const flushRecipeEffect = () => {
+      if (tickRecipeCompletions > 0) {
+        result.completionEffects.push({
+          skillId: recipe.skillId,
+          recipeId: recipe.id,
+          completions: tickRecipeCompletions,
+          xpGained: tickRecipeXp,
+          levelsGained: tickRecipeLevels,
+          masteryLevelsGained: tickRecipeMasteryLevels,
+          gainedItems: tickRecipeGained,
+        });
+        tickRecipeGained = {};
+        tickRecipeXp = 0;
+        tickRecipeLevels = 0;
+        tickRecipeMasteryLevels = 0;
+        tickRecipeCompletions = 0;
+      }
+    };
+
+    while (state.activeAction.type === 'skill') {
+      const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+      if (state.activeAction.progressMs < actionTimeMs) {
+        break;
+      }
+
+      if (!hasRecipeInputs(state, recipe)) {
+        flushRecipeEffect();
+        if (activeQItem) {
+          const carryMs = state.activeAction.progressMs;
+          const isMaxDone = activeQItem.mode === 'max' && activeQItem.completedCount > 0;
+          const adv = advanceQueueAfterItem(
+            state,
+            activeQItem.id,
+            isMaxDone ? 'completed' : 'skipped',
+            'insufficient_inputs',
+            gameData
+          );
+          result.queueEvents.push(...adv.events);
+          if (adv.switched) {
+            remainingMs = carryMs;
+            switchedInLoop = true;
+          } else {
+            result.stoppedReason = adv.stoppedReason;
+          }
+          break;
+        }
+        stopAction(state);
+        result.stoppedReason = 'insufficient_inputs';
+        break;
+      }
+
+      if (!canFitRecipeOutputs(state, recipe, gameData)) {
+        flushRecipeEffect();
+        if (activeQItem) {
+          const carryMs = state.activeAction.progressMs;
+          const isMaxDone = activeQItem.mode === 'max' && activeQItem.completedCount > 0;
+          const adv = advanceQueueAfterItem(
+            state,
+            activeQItem.id,
+            isMaxDone ? 'completed' : 'skipped',
+            'inventory_full',
+            gameData
+          );
+          result.queueEvents.push(...adv.events);
+          if (adv.switched) {
+            remainingMs = carryMs;
+            switchedInLoop = true;
+          } else {
+            result.stoppedReason = adv.stoppedReason;
+          }
+          break;
+        }
+        stopAction(state);
+        result.stoppedReason = 'inventory_full';
+        break;
+      }
+
+      state.activeAction.progressMs -= actionTimeMs;
+
+      for (const input of recipe.inputs || []) {
+        removeStackable(state, input.itemId, input.qty);
+        result.consumedItems[input.itemId] = (result.consumedItems[input.itemId] || 0) + input.qty;
+      }
+
+      for (const output of recipe.outputs || []) {
+        const rolled = output.chance >= 1.0 || rng() < output.chance;
+        if (!rolled) continue;
+
+        const itemDef = gameData.items[output.itemId];
+        if (!itemDef) continue;
+
+        if (itemDef.stackable) {
+          if (addStackable(state, output.itemId, output.qty)) {
+            result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + output.qty;
+            tickRecipeGained[output.itemId] = (tickRecipeGained[output.itemId] || 0) + output.qty;
+          }
+        } else {
+          for (let i = 0; i < output.qty; i += 1) {
+            const uid = addEquipmentInstance(state, output.itemId);
+            if (uid) {
+              result.gainedItems[output.itemId] = (result.gainedItems[output.itemId] || 0) + 1;
+              tickRecipeGained[output.itemId] = (tickRecipeGained[output.itemId] || 0) + 1;
+            }
           }
         }
       }
+
+      const xpRes = addSkillXp(state, recipe.skillId, recipe.xp);
+      const mastRes = addRecipeMasteryXp(state, recipe.skillId, recipe.id, recipe.masteryXp);
+
+      result.completions += 1;
+      result.xpGained += recipe.xp;
+      result.levelsGained += xpRes.levelsGained;
+      result.masteryLevelsGained += mastRes.masteryLevelsGained;
+      result.completedRecipes[recipe.id] = (result.completedRecipes[recipe.id] || 0) + 1;
+      result.skillXpBySkill[recipe.skillId] = (result.skillXpBySkill[recipe.skillId] || 0) + recipe.xp;
+      if (xpRes.levelsGained > 0) {
+        result.levelsGainedBySkill[recipe.skillId] =
+          (result.levelsGainedBySkill[recipe.skillId] || 0) + xpRes.levelsGained;
+      }
+
+      tickRecipeCompletions += 1;
+      tickRecipeXp += recipe.xp;
+      tickRecipeLevels += xpRes.levelsGained;
+      tickRecipeMasteryLevels += mastRes.masteryLevelsGained;
+
+      if (activeQItem) {
+        activeQItem.completedCount += 1;
+        if (activeQItem.mode === 'count' && activeQItem.completedCount >= activeQItem.targetCount) {
+          flushRecipeEffect();
+          const carryMs = state.activeAction.progressMs;
+          const adv = advanceQueueAfterItem(state, activeQItem.id, 'completed', null, gameData);
+          result.queueEvents.push(...adv.events);
+          if (adv.switched) {
+            remainingMs = carryMs;
+            switchedInLoop = true;
+          } else {
+            result.stoppedReason = adv.stoppedReason;
+          }
+          break;
+        }
+      }
+
+      if (!hasRecipeInputs(state, recipe)) {
+        flushRecipeEffect();
+        if (activeQItem) {
+          const carryMs = state.activeAction.progressMs;
+          const isMaxDone = activeQItem.mode === 'max';
+          const adv = advanceQueueAfterItem(
+            state,
+            activeQItem.id,
+            isMaxDone ? 'completed' : 'skipped',
+            'insufficient_inputs',
+            gameData
+          );
+          result.queueEvents.push(...adv.events);
+          if (adv.switched) {
+            remainingMs = carryMs;
+            switchedInLoop = true;
+          } else {
+            result.stoppedReason = adv.stoppedReason;
+          }
+          break;
+        }
+        stopAction(state);
+        result.stoppedReason = 'insufficient_inputs';
+        break;
+      }
+
+      if (!canFitRecipeOutputs(state, recipe, gameData)) {
+        flushRecipeEffect();
+        if (activeQItem) {
+          const carryMs = state.activeAction.progressMs;
+          const isMaxDone = activeQItem.mode === 'max';
+          const adv = advanceQueueAfterItem(
+            state,
+            activeQItem.id,
+            isMaxDone ? 'completed' : 'skipped',
+            'inventory_full',
+            gameData
+          );
+          result.queueEvents.push(...adv.events);
+          if (adv.switched) {
+            remainingMs = carryMs;
+            switchedInLoop = true;
+          } else {
+            result.stoppedReason = adv.stoppedReason;
+          }
+          break;
+        }
+        stopAction(state);
+        result.stoppedReason = 'inventory_full';
+        break;
+      }
     }
 
-    const xpRes = addSkillXp(state, recipe.skillId, recipe.xp);
-    const mastRes = addRecipeMasteryXp(state, recipe.skillId, recipe.id, recipe.masteryXp);
+    flushRecipeEffect();
 
-    result.completions += 1;
-    result.xpGained += recipe.xp;
-    result.levelsGained += xpRes.levelsGained;
-    result.masteryLevelsGained += mastRes.masteryLevelsGained;
-
-    if (!hasRecipeInputs(state, recipe)) {
-      stopAction(state);
-      result.stoppedReason = 'insufficient_inputs';
-      break;
-    }
-    if (!canFitRecipeOutputs(state, recipe, gameData)) {
-      stopAction(state);
-      result.stoppedReason = 'inventory_full';
+    if (!switchedInLoop) {
       break;
     }
   }

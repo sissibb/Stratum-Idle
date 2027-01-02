@@ -5,9 +5,13 @@ import {
   getRecipeActionTimeMs,
   hasRecipeInputs,
   canFitRecipeOutputs,
+  calcRecipeMetrics,
+  canRunSkillRecipe,
+  getActiveQueueItem,
   xpForNextLevel,
   masteryXpForNextLevel,
 } from '../engine/actionRunner.js';
+import { estimateCombatMetrics } from '../engine/combatEngine.js';
 import {
   calcHitDamage,
   calcMitigatedDamage,
@@ -20,14 +24,19 @@ import {
   CATEGORY_LABELS,
   RESIST_META,
   DAMAGE_TYPE_META,
+  QUEUE_MODE_LABELS,
+  SKIP_REASON_LABELS,
   formatDurationMs,
+  formatCompactDurationMs,
   formatSeconds,
   formatPct,
   formatEquipStats,
+  computeEquipDiff,
   escapeHtml,
 } from './formatters.js';
 
 const LIFE_SKILLS = ['mining', 'foraging', 'smithing', 'cooking'];
+const QUEUE_QUICK_COUNTS = [10, 50, 100, 200];
 
 /**
  * 渲染角色詳細屬性面板（攻擊、命中、暴擊、防禦減傷、迴避、四系屬性抵抗）
@@ -130,6 +139,7 @@ export function mountApp(rootEl, store) {
         <aside id="sidebar" class="sidebar"></aside>
         <main id="main-view" class="main-view"></main>
       </div>
+      <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
       <div id="toast-bar" class="toast-bar"></div>
       <div id="modal-root"></div>
     </div>
@@ -138,6 +148,7 @@ export function mountApp(rootEl, store) {
   const topBarEl = rootEl.querySelector('#top-bar');
   const sidebarEl = rootEl.querySelector('#sidebar');
   const mainViewEl = rootEl.querySelector('#main-view');
+  const fxLayerEl = rootEl.querySelector('#fx-layer');
   const toastBarEl = rootEl.querySelector('#toast-bar');
   const modalRootEl = rootEl.querySelector('#modal-root');
 
@@ -146,6 +157,136 @@ export function mountApp(rootEl, store) {
   let lastMainSig = '';
   let lastToastSig = '';
   let lastModalSig = '';
+  let forceMainRender = false;
+
+  const initialData = store.getSnapshot().gameData;
+  const firstMiningRecipe = Object.values(initialData.recipes).find((r) => r.skillId === 'mining')?.id || '';
+  const queueDraft = {
+    skillId: 'mining',
+    recipeId: firstMiningRecipe,
+    mode: 'count',
+    targetCount: 100,
+  };
+
+  function getRecipesForSkill(gameData, skillId) {
+    return Object.values(gameData.recipes)
+      .filter((r) => r.skillId === skillId)
+      .sort((a, b) => a.reqLevel - b.reqLevel);
+  }
+
+  function ensureDraftRecipe(gameData) {
+    const list = getRecipesForSkill(gameData, queueDraft.skillId);
+    if (!list.some((r) => r.id === queueDraft.recipeId)) {
+      queueDraft.recipeId = list[0]?.id || '';
+    }
+    return list;
+  }
+
+  function spawnFloatPop(anchorSelector, text, variant = 'gain', offsetY = 0, fallbackSelector = null) {
+    if (!fxLayerEl) return;
+    let anchor = rootEl.querySelector(anchorSelector);
+    if (!anchor && fallbackSelector) {
+      anchor = rootEl.querySelector(fallbackSelector);
+    }
+    if (!anchor) return;
+
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    if (rect.bottom < 0 || rect.top > window.innerHeight) return;
+
+    const pop = document.createElement('div');
+    pop.className = `float-pop float-${variant}`;
+    pop.textContent = text;
+    const jitterX = (Math.random() - 0.5) * Math.min(80, rect.width * 0.35);
+    const x = Math.max(24, Math.min(window.innerWidth - 24, rect.left + rect.width * 0.5 + jitterX));
+    const y = Math.max(24, Math.min(window.innerHeight - 24, rect.top + Math.min(32, rect.height * 0.3) + offsetY));
+    pop.style.left = `${x.toFixed(0)}px`;
+    pop.style.top = `${y.toFixed(0)}px`;
+
+    fxLayerEl.appendChild(pop);
+    const cleanup = () => pop.remove();
+    pop.addEventListener('animationend', cleanup, { once: true });
+    setTimeout(cleanup, 1100);
+  }
+
+  function triggerElementFx(selector, className, durationMs = 420) {
+    const el = rootEl.querySelector(selector);
+    if (!el) return;
+    el.classList.remove(className);
+    // 強制重排以重播同一動畫
+    void el.offsetWidth;
+    el.classList.add(className);
+    setTimeout(() => el.classList.remove(className), durationMs);
+  }
+
+  function handleVisualEffect(eff) {
+    const snap = store.getSnapshot();
+    const { gameData } = snap;
+
+    if (eff.effectType === 'skill_complete') {
+      const cardSel = `[data-recipe-card="${eff.recipeId}"]`;
+      const topSel = '[data-fx-anchor="top-activity"]';
+      const hasCard = Boolean(rootEl.querySelector(cardSel));
+      if (hasCard) {
+        triggerElementFx(cardSel, 'fx-card-pulse', 380);
+      }
+      triggerElementFx(topSel, 'fx-bar-pulse', 320);
+
+      let offsetY = 0;
+      const gainedEntries = Object.entries(eff.gainedItems || {});
+      for (const [itemId, qty] of gainedEntries.slice(0, 2)) {
+        const name = gameData.items[itemId]?.name || itemId;
+        spawnFloatPop(cardSel, `+${qty} ${name}`, 'gain', offsetY, topSel);
+        offsetY -= 20;
+      }
+      if (eff.xpGained > 0) {
+        spawnFloatPop(cardSel, `+${eff.xpGained} XP`, 'xp', offsetY, topSel);
+        offsetY -= 20;
+      }
+      if (eff.masteryLevelsGained > 0) {
+        spawnFloatPop(cardSel, `★ 熟練升級！`, 'mastery', offsetY, topSel);
+        offsetY -= 22;
+      }
+      if (eff.levelsGained > 0) {
+        spawnFloatPop(cardSel, `✨ 技能升級！`, 'levelup', offsetY, topSel);
+      }
+      return;
+    }
+
+    if (eff.effectType === 'combat_hit') {
+      const sel = eff.target === 'monster' ? '[data-fighter="monster"]' : '[data-fighter="player"]';
+      const topSel = '[data-fx-anchor="top-activity"]';
+      if (eff.target === 'monster') {
+        if (eff.kind === 'damage') {
+          spawnFloatPop(sel, `-${eff.amount}`, 'dmg');
+          triggerElementFx(sel, 'fx-hit-shake', 260);
+        } else if (eff.kind === 'crit') {
+          spawnFloatPop(sel, `💥 -${eff.amount}!`, 'crit');
+          triggerElementFx(sel, 'fx-crit-flash', 360);
+        } else if (eff.kind === 'dodge') {
+          spawnFloatPop(sel, `閃避`, 'dodge');
+        } else if (eff.kind === 'kill') {
+          spawnFloatPop(sel, `+${eff.amount}🪙 +${eff.xpGained}XP`, 'gold', -18, topSel);
+          triggerElementFx(sel, 'fx-card-pulse', 380);
+        }
+      } else {
+        if (eff.kind === 'damage') {
+          spawnFloatPop(sel, `-${eff.amount}`, 'player-dmg');
+          triggerElementFx(sel, 'fx-hit-shake', 260);
+        } else if (eff.kind === 'dodge') {
+          spawnFloatPop(sel, `💨 迴避!`, 'dodge-good');
+        } else if (eff.kind === 'heal') {
+          spawnFloatPop(sel, `+${eff.amount} HP`, 'heal', -14);
+          triggerElementFx(sel, 'fx-heal-glow', 380);
+        }
+      }
+      return;
+    }
+
+    if (eff.effectType === 'combat_levelup') {
+      spawnFloatPop('[data-fighter="player"]', `✨ 戰鬥 Lv.${eff.level}！`, 'levelup', -24, '[data-fx-anchor="top-activity"]');
+    }
+  }
 
   rootEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
@@ -153,11 +294,66 @@ export function mountApp(rootEl, store) {
     const action = btn.dataset.action;
 
     if (action === 'switch-tab') {
+      forceMainRender = true;
       store.setTab(btn.dataset.tab);
+      window.scrollTo?.({ top: 0 });
     } else if (action === 'start-recipe') {
       store.startSkill(btn.dataset.skillId, btn.dataset.recipeId);
     } else if (action === 'stop-action') {
       store.stopAction();
+    } else if (action === 'queue-quick-add') {
+      const mode = btn.dataset.mode || 'count';
+      const targetCount = mode === 'count' ? Number(btn.dataset.count || 10) : null;
+      store.addToQueue({
+        skillId: btn.dataset.skillId,
+        recipeId: btn.dataset.recipeId,
+        mode,
+        targetCount,
+        autoStart: false,
+      });
+    } else if (action === 'queue-composer-preset') {
+      queueDraft.mode = 'count';
+      queueDraft.targetCount = Number(btn.dataset.count || 100);
+      forceMainRender = true;
+      renderMainView(store.getSnapshot());
+    } else if (action === 'queue-composer-add') {
+      ensureDraftRecipe(store.getSnapshot().gameData);
+      forceMainRender = true;
+      store.addToQueue({
+        skillId: queueDraft.skillId,
+        recipeId: queueDraft.recipeId,
+        mode: queueDraft.mode,
+        targetCount: queueDraft.targetCount,
+        autoStart: false,
+      });
+    } else if (action === 'queue-composer-add-start') {
+      ensureDraftRecipe(store.getSnapshot().gameData);
+      forceMainRender = true;
+      const res = store.addToQueue({
+        skillId: queueDraft.skillId,
+        recipeId: queueDraft.recipeId,
+        mode: queueDraft.mode,
+        targetCount: queueDraft.targetCount,
+        autoStart: true,
+      });
+      if (res.ok && !getActiveQueueItem(store.getState())) {
+        store.startQueue();
+      }
+    } else if (action === 'queue-start') {
+      forceMainRender = true;
+      store.startQueue(btn.dataset.itemId || null);
+    } else if (action === 'queue-stop') {
+      forceMainRender = true;
+      store.stopAction();
+    } else if (action === 'queue-move') {
+      forceMainRender = true;
+      store.moveQueueItem(btn.dataset.itemId, Number(btn.dataset.dir || 0));
+    } else if (action === 'queue-remove') {
+      forceMainRender = true;
+      store.removeQueueItem(btn.dataset.itemId);
+    } else if (action === 'queue-clear') {
+      forceMainRender = true;
+      store.clearQueue();
     } else if (action === 'start-combat') {
       store.startCombat(btn.dataset.monsterId);
     } else if (action === 'rest-camp') {
@@ -173,6 +369,7 @@ export function mountApp(rootEl, store) {
     } else if (action === 'set-food') {
       store.setFoodSlot(btn.dataset.itemId);
     } else if (action === 'filter-inv') {
+      forceMainRender = true;
       store.setInventoryFilter(btn.dataset.filter);
     } else if (action === 'save-now') {
       store.saveNow(false);
@@ -212,13 +409,55 @@ export function mountApp(rootEl, store) {
   rootEl.addEventListener('change', (e) => {
     const target = e.target;
     if (target.matches('[data-bind="food-select"]')) {
+      forceMainRender = true;
       store.setFoodSlot(target.value || null);
     } else if (target.matches('[data-bind="auto-eat-range"]')) {
+      forceMainRender = true;
       store.setAutoEatThreshold(Number(target.value) / 100);
     } else if (target.matches('[data-bind="auto-retreat-check"]')) {
+      forceMainRender = true;
       store.toggleAutoRetreat(target.checked);
+    } else if (target.matches('[data-bind="queue-loop-check"]')) {
+      forceMainRender = true;
+      store.setQueueLoop(target.checked);
+    } else if (target.matches('[data-bind="queue-composer-skill"]')) {
+      queueDraft.skillId = target.value;
+      ensureDraftRecipe(store.getSnapshot().gameData);
+      forceMainRender = true;
+      renderMainView(store.getSnapshot());
+    } else if (target.matches('[data-bind="queue-composer-recipe"]')) {
+      queueDraft.recipeId = target.value;
+      forceMainRender = true;
+      renderMainView(store.getSnapshot());
+    } else if (target.matches('[data-bind="queue-composer-mode"]')) {
+      queueDraft.mode = target.value;
+      forceMainRender = true;
+      renderMainView(store.getSnapshot());
+    } else if (target.matches('[data-bind="queue-composer-count"]')) {
+      queueDraft.targetCount = Math.max(1, Math.min(999999, Math.floor(Number(target.value) || 1)));
+      forceMainRender = true;
+      renderMainView(store.getSnapshot());
+    } else if (target.matches('[data-bind="queue-item-mode"]')) {
+      forceMainRender = true;
+      store.updateQueueItem(target.dataset.itemId, { mode: target.value });
+    } else if (target.matches('[data-bind="queue-item-count"]')) {
+      forceMainRender = true;
+      store.updateQueueItem(target.dataset.itemId, {
+        mode: 'count',
+        targetCount: Math.max(1, Math.min(999999, Math.floor(Number(target.value) || 1))),
+      });
     }
   });
+
+  function getNextQueuedItem(state) {
+    const queue = state.actionQueue;
+    if (!queue || !queue.activeItemId || queue.items.length <= 1) return null;
+    const idx = queue.items.findIndex((q) => q.id === queue.activeItemId);
+    if (idx === -1) return null;
+    if (idx + 1 < queue.items.length) return queue.items[idx + 1];
+    if (queue.loop) return queue.items[0];
+    return null;
+  }
 
   function computeLiveMetrics(snap) {
     const { state, gameData, derivedStats } = snap;
@@ -227,6 +466,7 @@ export function mountApp(rootEl, store) {
     const hpPct = Math.min(100, Math.max(0, (state.player.hp / hpMax) * 100));
 
     let activityTitle = '營地待機中';
+    let activitySub = '';
     let activityPct = 0;
     let isBusy = false;
     let recipePct = 0;
@@ -244,6 +484,25 @@ export function mountApp(rootEl, store) {
         activityPct = Math.min(100, (state.activeAction.progressMs / dur) * 100);
         recipePct = activityPct;
         isBusy = true;
+
+        const activeQ = getActiveQueueItem(state);
+        if (activeQ) {
+          const qItems = state.actionQueue.items;
+          const qIdx = qItems.findIndex((q) => q.id === activeQ.id);
+          const nextQ = getNextQueuedItem(state);
+          const nextName = nextQ ? gameData.recipes[nextQ.recipeId]?.name || nextQ.recipeId : null;
+          if (activeQ.mode === 'count') {
+            const remCount = Math.max(0, activeQ.targetCount - activeQ.completedCount);
+            const remMs = Math.max(0, remCount * dur - state.activeAction.progressMs);
+            activitySub = `📋 佇列 ${qIdx + 1}/${qItems.length} ｜ ${activeQ.completedCount}/${activeQ.targetCount}（剩 ${formatCompactDurationMs(remMs)}）${nextName ? ` → ${nextName}` : ''}`;
+          } else {
+            const modeTag = activeQ.mode === 'max' ? 'MAX' : '∞';
+            activitySub = `📋 佇列 ${qIdx + 1}/${qItems.length} ｜ 已完成 ${activeQ.completedCount} (${modeTag})${nextName ? ` → ${nextName}` : ''}`;
+          }
+        } else {
+          const metrics = calcRecipeMetrics(state, recipe);
+          activitySub = `⚡ ${Math.round(metrics.actionsPerHour).toLocaleString()} 次/hr ｜ +${Math.round(metrics.xpPerHour).toLocaleString()} XP/hr`;
+        }
       }
     } else if (state.activeAction.type === 'combat') {
       const mon = gameData.monsters[state.activeAction.monsterId];
@@ -261,7 +520,10 @@ export function mountApp(rootEl, store) {
           : Math.min(100, (cs.playerAttackTimerMs / derivedStats.attackSpeedMs) * 100);
         activityPct = cs.inRespawn ? monAtkPct : Math.min(100, ((monHpMax - cs.monsterHp) / monHpMax) * 100);
         isBusy = true;
+        activitySub = `怪物 HP ${monHpCur} / ${monHpMax}`;
       }
+    } else if (state.actionQueue?.items?.length > 0) {
+      activitySub = `📋 佇列待命中（${state.actionQueue.items.length} 項）`;
     }
 
     return {
@@ -269,6 +531,7 @@ export function mountApp(rootEl, store) {
       hpMax,
       hpPct,
       activityTitle,
+      activitySub,
       activityPct,
       isBusy,
       recipePct,
@@ -292,11 +555,16 @@ export function mountApp(rootEl, store) {
     };
 
     setWidth('[data-live="top-activity-fill"]', m.activityPct);
+    setText('[data-live="top-activity-sub"]', m.activitySub);
     setText('[data-live="top-hp-text"]', `❤️ ${m.hpCur} / ${m.hpMax}`);
     setWidth('[data-live="top-hp-fill"]', m.hpPct);
 
     if (snap.state.activeAction.type === 'skill' && snap.state.activeAction.recipeId) {
       setWidth(`[data-live="recipe-progress-${snap.state.activeAction.recipeId}"]`, m.recipePct);
+      const activeQ = getActiveQueueItem(snap.state);
+      if (activeQ) {
+        setWidth(`[data-live="queue-item-progress-${activeQ.id}"]`, m.recipePct);
+      }
     }
 
     if (snap.uiState.activeTab === 'combat') {
@@ -317,6 +585,8 @@ export function mountApp(rootEl, store) {
     const usedSlots = getUsedInventorySlots(state);
     const m = computeLiveMetrics(snap);
     const inRespawn = Boolean(state.activeAction.combatState?.inRespawn);
+    const queueItems = state.actionQueue?.items || [];
+    const activeQ = getActiveQueueItem(state);
     const sig = [
       state.activeAction.type,
       state.activeAction.recipeId,
@@ -326,6 +596,11 @@ export function mountApp(rootEl, store) {
       usedSlots,
       state.inventory.capacity,
       m.hpMax,
+      queueItems.length,
+      state.actionQueue?.activeItemId || '',
+      state.actionQueue?.loop || false,
+      activeQ?.completedCount || 0,
+      activeQ?.targetCount || 0,
     ].join('|');
 
     if (sig === lastTopSig) return;
@@ -337,17 +612,28 @@ export function mountApp(rootEl, store) {
         <span class="brand-tag">Stratum Idle V0.1</span>
       </div>
 
-      <div class="top-activity">
+      <div class="top-activity" data-fx-anchor="top-activity">
         <div class="top-activity-row">
           <span class="activity-label">${escapeHtml(m.activityTitle)}</span>
-          ${m.isBusy ? `<button class="btn btn-xs btn-danger" data-action="stop-action">停止</button>` : ''}
+          <div class="top-activity-btns">
+            ${
+              !m.isBusy && queueItems.length > 0
+                ? `<button class="btn btn-xs btn-primary" data-action="queue-start">啟動佇列</button>`
+                : ''
+            }
+            ${m.isBusy ? `<button class="btn btn-xs btn-danger" data-action="stop-action">停止</button>` : ''}
+          </div>
         </div>
         <div class="progress-track progress-sm">
           <div class="progress-fill ${state.activeAction.type === 'combat' ? 'fill-combat' : 'fill-skill'}" data-live="top-activity-fill" style="width:${m.activityPct.toFixed(1)}%"></div>
         </div>
+        <div class="top-activity-sub" data-live="top-activity-sub">${escapeHtml(m.activitySub)}</div>
       </div>
 
       <div class="top-stats">
+        <button class="stat-pill queue-pill ${activeQ ? 'pill-active' : ''}" data-action="switch-tab" data-tab="queue" title="管理生活技能動作佇列">
+          📋 佇列 ${queueItems.length}${state.actionQueue?.loop ? ' 🔁' : ''}
+        </button>
         <div class="stat-pill hp-pill" title="玩家目前生命值">
           <span data-live="top-hp-text">❤️ ${m.hpCur} / ${m.hpMax}</span>
           <div class="mini-bar"><div class="mini-bar-fill fill-hp" data-live="top-hp-fill" style="width:${m.hpPct.toFixed(1)}%"></div></div>
@@ -367,6 +653,9 @@ export function mountApp(rootEl, store) {
     const usedSlots = getUsedInventorySlots(state);
     const layer2Unlocked = state.progression.unlockedLayers.includes('layer_2');
     const skillLvs = [...LIFE_SKILLS, 'combat'].map((id) => state.skills[id].level).join(',');
+    const queueCount = state.actionQueue?.items?.length || 0;
+    const queueRunning = Boolean(getActiveQueueItem(state));
+    const queueLoop = Boolean(state.actionQueue?.loop);
     const sig = [
       uiState.activeTab,
       state.activeAction.type,
@@ -375,6 +664,9 @@ export function mountApp(rootEl, store) {
       usedSlots,
       state.inventory.capacity,
       layer2Unlocked,
+      queueCount,
+      queueRunning,
+      queueLoop,
     ].join('|');
 
     if (sig === lastSidebarSig) return;
@@ -402,6 +694,7 @@ export function mountApp(rootEl, store) {
           const active = state.activeAction.type === 'skill' && state.activeAction.skillId === skillId;
           return navItem(skillId, meta.icon, meta.name, `Lv.${lv}`, active);
         }).join('')}
+        ${navItem('queue', '📋', '動作佇列', `${queueCount} 項${queueLoop ? ' 🔁' : ''}`, queueRunning)}
       </div>
 
       <div class="nav-group">
@@ -428,24 +721,62 @@ export function mountApp(rootEl, store) {
     `;
   }
 
+  function renderCompactQueueStrip(state, gameData) {
+    const items = state.actionQueue?.items || [];
+    if (items.length === 0) return '';
+    const activeQ = getActiveQueueItem(state);
+
+    const chips = items
+      .slice(0, 5)
+      .map((q) => {
+        const recipe = gameData.recipes[q.recipeId];
+        const icon = SKILL_META[q.skillId]?.icon || '•';
+        const isRunning = activeQ?.id === q.id;
+        const countLabel =
+          q.mode === 'count' ? `${q.completedCount}/${q.targetCount}` : q.mode === 'max' ? 'MAX' : '∞';
+        return `<span class="queue-strip-chip ${isRunning ? 'chip-running' : ''}">${icon} ${escapeHtml(recipe?.name || q.recipeId)} <strong>${countLabel}</strong></span>`;
+      })
+      .join('<span class="queue-arrow">→</span>');
+
+    const extra = items.length > 5 ? `<span class="muted small-text">…共 ${items.length} 項</span>` : '';
+
+    return `
+      <div class="queue-strip ${activeQ ? 'queue-strip-active' : ''}">
+        <div class="queue-strip-chain">
+          <span class="queue-strip-title">📋 動作佇列${state.actionQueue.loop ? ' 🔁' : ''}</span>
+          ${chips}${extra}
+        </div>
+        <div class="queue-strip-actions">
+          ${
+            activeQ
+              ? `<button class="btn btn-xs btn-danger" data-action="queue-stop">停止佇列</button>`
+              : `<button class="btn btn-xs btn-primary" data-action="queue-start">▶️ 啟動佇列</button>`
+          }
+          <button class="btn btn-xs btn-outline" data-action="switch-tab" data-tab="queue">管理</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderSkillView(snap, skillId) {
     const { state, gameData } = snap;
     const skill = state.skills[skillId];
     const meta = SKILL_META[skillId];
     const nextXp = xpForNextLevel(skill.level);
     const xpPct = Math.min(100, (skill.xp / nextXp) * 100);
+    const activeQ = getActiveQueueItem(state);
 
-    const recipes = Object.values(gameData.recipes)
-      .filter((r) => r.skillId === skillId)
-      .sort((a, b) => a.reqLevel - b.reqLevel);
+    const recipes = getRecipesForSkill(gameData, skillId);
 
     const cardsHtml = recipes
       .map((recipe) => {
         const isCurrent = state.activeAction.type === 'skill' && state.activeAction.recipeId === recipe.id;
+        const isCurrentViaQueue = isCurrent && activeQ?.recipeId === recipe.id;
         const unlocked = skill.level >= recipe.reqLevel;
         const hasInputs = hasRecipeInputs(state, recipe);
         const canFit = canFitRecipeOutputs(state, recipe, gameData);
-        const actionTimeMs = getRecipeActionTimeMs(state, recipe);
+        const metrics = calcRecipeMetrics(state, recipe);
+        const actionTimeMs = metrics.actionTimeMs;
         const progressPct = isCurrent ? Math.min(100, (state.activeAction.progressMs / actionTimeMs) * 100) : 0;
 
         const mastery = skill.mastery[recipe.id] || { level: 1, xp: 0 };
@@ -477,6 +808,25 @@ export function mountApp(rootEl, store) {
             ? `<div class="muted small-text">屬性：${escapeHtml(formatEquipStats(gameData.items[recipe.outputs[0].itemId].equipment))}</div>`
             : '';
 
+        const metricsLines = [
+          `<span>⚡ <strong>${Math.round(metrics.actionsPerHour).toLocaleString()}</strong> 次/hr ｜ +<strong>${Math.round(metrics.xpPerHour).toLocaleString()}</strong> XP/hr</span>`,
+        ];
+        if (metrics.inputLimit !== null) {
+          const capClass = metrics.inputLimit === 0 ? 'text-danger' : '';
+          metricsLines.push(
+            `<span class="${capClass}">📦 現有原料可做 <strong>${metrics.inputLimit.toLocaleString()}</strong> 次${metrics.inputLimit > 0 ? `（約 ${formatCompactDurationMs(metrics.maxDurationMs)}）` : ''}</span>`
+          );
+        }
+        if (unlocked && metrics.actionsToNextLevel > 0) {
+          metricsLines.push(
+            `<span>🎯 升級還需 <strong>${metrics.actionsToNextLevel.toLocaleString()}</strong> 次（約 ${formatCompactDurationMs(metrics.timeToNextLevelMs)}）</span>`
+          );
+        }
+
+        const queueBadge = isCurrentViaQueue
+          ? `<span class="badge badge-ok">📋 佇列 ${activeQ.mode === 'count' ? `${activeQ.completedCount}/${activeQ.targetCount}` : activeQ.mode === 'max' ? 'MAX' : '∞'}</span>`
+          : '';
+
         let btnHtml = '';
         if (isCurrent) {
           btnHtml = `<button class="btn btn-danger btn-block" data-action="stop-action">停止動作</button>`;
@@ -490,14 +840,33 @@ export function mountApp(rootEl, store) {
           btnHtml = `<button class="btn btn-primary btn-block" data-action="start-recipe" data-skill-id="${skillId}" data-recipe-id="${recipe.id}">開始掛機</button>`;
         }
 
+        const quickQueueRow = `
+          <div class="quick-queue-row">
+            <span class="muted small-text">排程：</span>
+            ${QUEUE_QUICK_COUNTS.map(
+              (cnt) =>
+                `<button class="btn btn-xxs btn-outline" data-action="queue-quick-add" data-skill-id="${skillId}" data-recipe-id="${recipe.id}" data-mode="count" data-count="${cnt}" title="加入佇列：做 ${cnt} 次">+${cnt}</button>`
+            ).join('')}
+            ${
+              recipe.inputs.length > 0
+                ? `<button class="btn btn-xxs btn-outline" data-action="queue-quick-add" data-skill-id="${skillId}" data-recipe-id="${recipe.id}" data-mode="max" title="加入佇列：做到原料耗盡">+MAX</button>`
+                : ''
+            }
+            <button class="btn btn-xxs btn-outline" data-action="queue-quick-add" data-skill-id="${skillId}" data-recipe-id="${recipe.id}" data-mode="infinite" title="加入佇列：無限執行">+∞</button>
+          </div>
+        `;
+
         return `
-          <div class="card recipe-card ${isCurrent ? 'card-active' : ''} ${!unlocked ? 'card-locked' : ''}">
+          <div class="card recipe-card ${isCurrent ? 'card-active' : ''} ${!unlocked ? 'card-locked' : ''}" data-recipe-card="${recipe.id}">
             <div class="card-head">
               <div>
                 <div class="card-title">${escapeHtml(recipe.name)}</div>
                 <div class="card-sub">需求 Lv.${recipe.reqLevel} ｜ 耗時 ${formatSeconds(actionTimeMs)} ｜ +${recipe.xp} XP</div>
               </div>
-              <span class="badge">熟練 Lv.${mastery.level}</span>
+              <div class="badge-group">
+                ${queueBadge}
+                <span class="badge">熟練 Lv.${mastery.level}</span>
+              </div>
             </div>
 
             <div class="recipe-io">
@@ -505,6 +874,10 @@ export function mountApp(rootEl, store) {
               <div class="io-row"><span class="io-label">產出</span><div class="tag-list">${outputsHtml}</div></div>
             </div>
             ${equipPreview}
+
+            <div class="recipe-metrics">
+              ${metricsLines.join('')}
+            </div>
 
             <div class="mastery-row">
               <span class="muted">熟練度 ${mastery.xp}/${mNext}</span>
@@ -517,6 +890,7 @@ export function mountApp(rootEl, store) {
               <div class="progress-fill fill-skill" data-live="recipe-progress-${recipe.id}" style="width:${progressPct.toFixed(1)}%"></div>
             </div>
 
+            ${quickQueueRow}
             <div class="card-foot">${btnHtml}</div>
           </div>
         `;
@@ -539,7 +913,219 @@ export function mountApp(rootEl, store) {
           </div>
         </div>
       </section>
+      ${renderCompactQueueStrip(state, gameData)}
       <div class="card-grid">${cardsHtml}</div>
+    `;
+  }
+
+  function renderQueueView(snap) {
+    const { state, gameData } = snap;
+    const queue = state.actionQueue || { items: [], loop: false, activeItemId: null };
+    const activeQ = getActiveQueueItem(state);
+    const draftRecipes = ensureDraftRecipe(gameData);
+    const selectedDraftRecipe = gameData.recipes[queueDraft.recipeId];
+
+    let totalFiniteMs = 0;
+    let hasUnbounded = false;
+    for (const item of queue.items) {
+      const recipe = gameData.recipes[item.recipeId];
+      if (!recipe) continue;
+      const dur = getRecipeActionTimeMs(state, recipe);
+      if (item.mode === 'count') {
+        const rem = Math.max(0, item.targetCount - item.completedCount);
+        totalFiniteMs += rem * dur;
+      } else {
+        hasUnbounded = true;
+      }
+    }
+
+    const estDraftTime =
+      selectedDraftRecipe && queueDraft.mode === 'count'
+        ? formatCompactDurationMs(getRecipeActionTimeMs(state, selectedDraftRecipe) * queueDraft.targetCount)
+        : null;
+
+    const listHtml =
+      queue.items.length === 0
+        ? `
+          <div class="card queue-empty">
+            <div class="card-title">佇列目前為空</div>
+            <p class="muted small-text">使用上方「快速排程」加入項目，或在各生活技能卡片點選 <strong>+10 / +50 / +100 / +MAX</strong> 即可串出自動化產線（例如：挖粗鐵礦 ×100 → 採苔林木 ×50 → 鍛造粗鐵短劍 MAX）。</p>
+          </div>
+        `
+        : queue.items
+            .map((item, idx) => {
+              const recipe = gameData.recipes[item.recipeId];
+              const meta = SKILL_META[item.skillId] || { icon: '•', name: item.skillId };
+              const isRunning = activeQ?.id === item.id;
+              const check = canRunSkillRecipe(state, item.skillId, item.recipeId, gameData);
+              const dur = recipe ? getRecipeActionTimeMs(state, recipe) : 3000;
+              const barPct = isRunning
+                ? Math.min(100, (state.activeAction.progressMs / dur) * 100)
+                : item.mode === 'count' && item.targetCount > 0
+                  ? Math.min(100, (item.completedCount / item.targetCount) * 100)
+                  : 0;
+
+              let statusBadge = '';
+              if (isRunning) {
+                statusBadge = `<span class="badge badge-ok">▶ 執行中</span>`;
+              } else if (item.lastSkipReason) {
+                statusBadge = `<span class="badge badge-warn">⏭️ 曾略過：${escapeHtml(SKIP_REASON_LABELS[item.lastSkipReason] || item.lastSkipReason)}</span>`;
+              } else if (!check.ok) {
+                statusBadge = `<span class="badge badge-muted">⏳ 暫待條件：${escapeHtml(SKIP_REASON_LABELS[check.reason] || check.reason)}</span>`;
+              } else {
+                statusBadge = `<span class="badge">⏳ 就緒等待</span>`;
+              }
+
+              let progressSummary = '';
+              if (item.mode === 'count') {
+                const remCount = Math.max(0, item.targetCount - item.completedCount);
+                const remMs = remCount * dur;
+                progressSummary = `進度 <strong>${item.completedCount.toLocaleString()} / ${item.targetCount.toLocaleString()}</strong> ｜ 預估剩餘 <strong>${formatCompactDurationMs(remMs)}</strong>`;
+              } else if (item.mode === 'max') {
+                const m = recipe ? calcRecipeMetrics(state, recipe) : null;
+                progressSummary = `已完成 <strong>${item.completedCount.toLocaleString()}</strong> 次 ｜ 模式：耗盡原料${m && m.inputLimit !== null ? `（目前原料可做 ${m.inputLimit} 次）` : ''}`;
+              } else {
+                progressSummary = `已完成 <strong>${item.completedCount.toLocaleString()}</strong> 次 ｜ 模式：無限循環直到停機或滿倉`;
+              }
+
+              return `
+                <div class="card queue-item-card ${isRunning ? 'card-active' : ''}">
+                  <div class="queue-item-top">
+                    <div class="queue-item-title-wrap">
+                      <span class="queue-index">#${idx + 1}</span>
+                      <div>
+                        <div class="card-title">${meta.icon} ${escapeHtml(recipe?.name || item.recipeId)}</div>
+                        <div class="card-sub">${meta.name} ｜ ${progressSummary}</div>
+                      </div>
+                    </div>
+                    <div class="badge-group">
+                      ${statusBadge}
+                    </div>
+                  </div>
+
+                  <div class="progress-track progress-sm">
+                    <div class="progress-fill ${isRunning ? 'fill-skill' : 'fill-xp'}" ${isRunning ? `data-live="queue-item-progress-${item.id}"` : ''} style="width:${barPct.toFixed(1)}%"></div>
+                  </div>
+
+                  <div class="queue-item-controls">
+                    <div class="queue-item-edit">
+                      <select class="queue-select" data-bind="queue-item-mode" data-item-id="${item.id}">
+                        <option value="count" ${item.mode === 'count' ? 'selected' : ''}>指定次數</option>
+                        <option value="max" ${item.mode === 'max' ? 'selected' : ''}>耗盡原料 (MAX)</option>
+                        <option value="infinite" ${item.mode === 'infinite' ? 'selected' : ''}>無限</option>
+                      </select>
+                      ${
+                        item.mode === 'count'
+                          ? `<input class="queue-num-input" type="number" min="1" max="999999" value="${item.targetCount}" data-bind="queue-item-count" data-item-id="${item.id}" />`
+                          : ''
+                      }
+                    </div>
+                    <div class="queue-item-btns">
+                      <button class="btn btn-xs btn-outline" data-action="queue-move" data-item-id="${item.id}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+                      <button class="btn btn-xs btn-outline" data-action="queue-move" data-item-id="${item.id}" data-dir="1" ${idx === queue.items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+                      ${
+                        !isRunning
+                          ? `<button class="btn btn-xs btn-primary" data-action="queue-start" data-item-id="${item.id}" title="從此項開始執行佇列">▶ 執行</button>`
+                          : `<button class="btn btn-xs btn-danger" data-action="queue-stop">停止</button>`
+                      }
+                      <button class="btn btn-xs btn-outline" data-action="queue-remove" data-item-id="${item.id}" title="移除">✕</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+    return `
+      <section class="panel-header">
+        <div>
+          <h2>📋 動作佇列 <span class="lv-badge">${queue.items.length} / 20 項</span></h2>
+          <p class="muted">串聯生活技能排程（例：採礦 ×100 → 伐木 ×50 → 鍛造 MAX）；支援離線連續結算，遇原料不足或滿倉自動略過至下一項。</p>
+        </div>
+        <div class="queue-header-actions">
+          ${
+            activeQ
+              ? `<button class="btn btn-danger" data-action="queue-stop">⏹️ 停止佇列</button>`
+              : `<button class="btn btn-primary" data-action="queue-start" ${queue.items.length === 0 ? 'disabled' : ''}>▶️ 啟動佇列</button>`
+          }
+          <label class="queue-loop-toggle">
+            <input type="checkbox" ${queue.loop ? 'checked' : ''} data-bind="queue-loop-check" />
+            <span>🔁 循環執行</span>
+          </label>
+          <button class="btn btn-outline btn-sm" data-action="queue-clear" ${queue.items.length === 0 ? 'disabled' : ''}>清空</button>
+        </div>
+      </section>
+
+      <section class="card queue-composer">
+        <div class="card-head">
+          <div class="card-title">➕ 快速加入排程</div>
+          <span class="muted small-text">
+            ${estDraftTime ? `此項預估耗時：${estDraftTime}` : `模式：${QUEUE_MODE_LABELS[queueDraft.mode]}`}
+          </span>
+        </div>
+        <div class="queue-composer-grid">
+          <label class="composer-field">
+            <span class="small-text muted">技能</span>
+            <select class="queue-select" data-bind="queue-composer-skill">
+              ${LIFE_SKILLS.map(
+                (sid) =>
+                  `<option value="${sid}" ${queueDraft.skillId === sid ? 'selected' : ''}>${SKILL_META[sid].icon} ${SKILL_META[sid].name}</option>`
+              ).join('')}
+            </select>
+          </label>
+          <label class="composer-field composer-field-wide">
+            <span class="small-text muted">配方</span>
+            <select class="queue-select" data-bind="queue-composer-recipe">
+              ${draftRecipes
+                .map(
+                  (r) =>
+                    `<option value="${r.id}" ${queueDraft.recipeId === r.id ? 'selected' : ''}>${escapeHtml(r.name)} (Lv.${r.reqLevel})</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+          <label class="composer-field">
+            <span class="small-text muted">執行模式</span>
+            <select class="queue-select" data-bind="queue-composer-mode">
+              <option value="count" ${queueDraft.mode === 'count' ? 'selected' : ''}>指定次數</option>
+              <option value="max" ${queueDraft.mode === 'max' ? 'selected' : ''}>耗盡原料 (MAX)</option>
+              <option value="infinite" ${queueDraft.mode === 'infinite' ? 'selected' : ''}>無限</option>
+            </select>
+          </label>
+          ${
+            queueDraft.mode === 'count'
+              ? `
+                <label class="composer-field">
+                  <span class="small-text muted">目標次數</span>
+                  <input class="queue-num-input" type="number" min="1" max="999999" value="${queueDraft.targetCount}" data-bind="queue-composer-count" />
+                </label>
+              `
+              : ''
+          }
+        </div>
+        <div class="queue-composer-foot">
+          <div class="preset-chips">
+            <span class="small-text muted">快選次數：</span>
+            ${[10, 50, 100, 200, 500]
+              .map(
+                (cnt) =>
+                  `<button class="btn btn-xxs ${queueDraft.mode === 'count' && queueDraft.targetCount === cnt ? 'btn-primary' : 'btn-outline'}" data-action="queue-composer-preset" data-count="${cnt}">${cnt}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="composer-submit-btns">
+            <button class="btn btn-outline btn-sm" data-action="queue-composer-add">＋ 加入佇列</button>
+            <button class="btn btn-primary btn-sm" data-action="queue-composer-add-start">▶ 加入並啟動</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="queue-summary-bar">
+        <span>目前排程：<strong>${queue.items.length}</strong> 項${queue.loop ? '（循環模式：完成後重置進度並從頭接續）' : '（單輪模式：完成後自動移出佇列）'}</span>
+        <span>預估有限工時：<strong>${formatCompactDurationMs(totalFiniteMs)}</strong>${hasUnbounded ? ' ＋ MAX／無限項' : ''}</span>
+      </div>
+
+      <div class="queue-list">${listHtml}</div>
     `;
   }
 
@@ -558,14 +1144,36 @@ export function mountApp(rootEl, store) {
       (it) => it.category === 'consumable' && it.subCategory === 'food'
     );
     const selectedFoodId = state.player.foodSlot.itemId || '';
+    const selectedFoodDef = selectedFoodId ? gameData.items[selectedFoodId] : null;
     const selectedFoodQty = selectedFoodId ? getItemCount(state, selectedFoodId) : 0;
-    const autoEatPct = Math.round((state.player.foodSlot.autoEatThreshold ?? 0.4) * 100);
-    const autoEatHp = Math.floor(derivedStats.maxHp * (state.player.foodSlot.autoEatThreshold ?? 0.4));
+    const autoEatRatio = state.player.foodSlot.autoEatThreshold ?? 0.4;
+    const autoEatPct = Math.round(autoEatRatio * 100);
+    const autoEatHp = Math.floor(derivedStats.maxHp * autoEatRatio);
 
     const layer1 = gameData.layers.layer_1;
     const layer2 = gameData.layers.layer_2;
     const layer2Unlocked = state.progression.unlockedLayers.includes('layer_2');
     const monsterIds = [...layer1.monsterIds, layer1.bossId].filter(Boolean);
+
+    const safetyBadgeHtml = (metrics) => {
+      if (metrics.safetyLevel === 'danger') {
+        const label = metrics.lethalRisk ? '🔴 單擊危險' : '🔴 易暴斃';
+        const tip = metrics.lethalRisk
+          ? '單擊最高傷害達自動進食安全線，離線將自動撤退'
+          : '未配口糧且單場預估承傷超過最大生命，請先穿裝或攜帶口糧';
+        return `<span class="badge badge-danger" title="${tip}">${label}</span>`;
+      }
+      if (metrics.safetyLevel === 'warn') {
+        return `<span class="badge badge-warn" title="口糧續航偏短或未裝備口糧">🟡 注意口糧</span>`;
+      }
+      return `<span class="badge badge-ok" title="單擊低於安全線且續航充足">🟢 安全穩掛</span>`;
+    };
+
+    const sustainText = (metrics) => {
+      if (metrics.expectedDmgTakenPerKill <= 0) return '🛡️ 幾乎無傷';
+      if (metrics.foodSustainMs === 0) return '⚠️ 尚未配備口糧';
+      return `🍲 口糧可撐約 ${formatCompactDurationMs(metrics.foodSustainMs)}`;
+    };
 
     let monsterArenaHtml = `
       <div class="arena-empty">
@@ -581,21 +1189,20 @@ export function mountApp(rootEl, store) {
 
     if (activeMon && cs) {
       const dmgTypeMeta = DAMAGE_TYPE_META[activeMon.damageType || 'physical'] || DAMAGE_TYPE_META.physical;
-      const monMaxHit = calcMitigatedDamage(
-        activeMon.stats.attack,
-        derivedStats.defense,
-        activeMon.damageType || 'physical',
-        derivedStats.hazardResist
-      );
-      const playerHitPct = calcEffectiveHitChance(derivedStats.accuracy, activeMon.stats.evasion || 0);
-      const monHitPct = calcEffectiveHitChance(activeMon.stats.accuracy, derivedStats.evasion);
+      const monMetrics = estimateCombatMetrics(derivedStats, activeMon, selectedFoodDef, selectedFoodQty, autoEatRatio);
+      const monMaxHit = monMetrics.monMaxHit;
+      const playerHitPct = monMetrics.playerHitChance;
+      const monHitPct = monMetrics.monHitChance;
       const dangerWarn = monMaxHit >= autoEatHp;
 
       monsterArenaHtml = `
-        <div class="fighter-card">
+        <div class="fighter-card" data-fighter="monster">
           <div class="fighter-head">
             <strong>${activeMon.isBoss ? '👑 ' : ''}${escapeHtml(activeMon.name)} <span class="badge">${dmgTypeMeta.icon} ${dmgTypeMeta.name}</span></strong>
-            <span class="badge ${activeMon.isBoss ? 'badge-boss' : ''}">${cs.inRespawn ? '重生中...' : '戰鬥中'}</span>
+            <div class="badge-group">
+              ${safetyBadgeHtml(monMetrics)}
+              <span class="badge ${activeMon.isBoss ? 'badge-boss' : ''}">${cs.inRespawn ? '重生中...' : '戰鬥中'}</span>
+            </div>
           </div>
           <div class="bar-label"><span>生命</span><span data-live="monster-hp-text">${m.monHpCur} / ${m.monHpMax}</span></div>
           <div class="progress-track progress-md"><div class="progress-fill fill-hp" data-live="monster-hp-fill" style="width:${m.monHpPct.toFixed(1)}%"></div></div>
@@ -607,7 +1214,11 @@ export function mountApp(rootEl, store) {
             <span>你實際命中 ${formatPct(playerHitPct)}</span>
             <span>敵實際命中 ${formatPct(monHitPct)}</span>
             <span class="${dangerWarn ? 'text-danger' : ''}">對你實傷 ${monMaxHit}</span>
-            <span>基礎命中 ${formatPct(activeMon.stats.accuracy)}</span>
+            <span>預估 ${Math.round(monMetrics.killsPerHour)} 隻/hr</span>
+          </div>
+          <div class="combat-rate-strip">
+            <span>📈 +${Math.round(monMetrics.xpPerHour).toLocaleString()} XP/hr ｜ +${Math.round(monMetrics.goldPerHour).toLocaleString()} 金/hr</span>
+            <span>${sustainText(monMetrics)}</span>
           </div>
           <button class="btn btn-danger btn-block" data-action="stop-action">撤出戰鬥</button>
         </div>
@@ -620,15 +1231,11 @@ export function mountApp(rootEl, store) {
         const isFighting = activeMon?.id === mon.id;
         const defeated = state.progression.defeatedBosses.includes(mon.id);
         const dmgTypeMeta = DAMAGE_TYPE_META[mon.damageType || 'physical'] || DAMAGE_TYPE_META.physical;
-        const estPlayerDmg = calcHitDamage(derivedStats.attack, mon.stats.defense);
-        const estMonDmg = calcMitigatedDamage(
-          mon.stats.attack,
-          derivedStats.defense,
-          mon.damageType || 'physical',
-          derivedStats.hazardResist
-        );
-        const playerHitPct = calcEffectiveHitChance(derivedStats.accuracy, mon.stats.evasion || 0);
-        const monHitPct = calcEffectiveHitChance(mon.stats.accuracy, derivedStats.evasion);
+        const monMetrics = estimateCombatMetrics(derivedStats, mon, selectedFoodDef, selectedFoodQty, autoEatRatio);
+        const estPlayerDmg = monMetrics.basePlayerDmg;
+        const estMonDmg = monMetrics.monMaxHit;
+        const playerHitPct = monMetrics.playerHitChance;
+        const monHitPct = monMetrics.monHitChance;
         const dropsText = mon.drops
           .map((d) => `${gameData.items[d.itemId].name} (${Math.round(d.chance * 100)}%)`)
           .join('、');
@@ -638,18 +1245,30 @@ export function mountApp(rootEl, store) {
             <div class="card-head">
               <div>
                 <div class="card-title">${mon.isBoss ? '👑 ' : ''}${escapeHtml(mon.name)} <span class="badge">${dmgTypeMeta.icon} ${dmgTypeMeta.name}</span></div>
-                <div class="card-sub">HP ${mon.stats.maxHp} ｜ 攻 ${mon.stats.attack} ｜ 防 ${mon.stats.defense} ｜ 迴避 ${formatPct(mon.stats.evasion || 0)}</div>
+                <div class="card-sub card-sub-stats">
+                  <span>HP ${mon.stats.maxHp}</span>
+                  <span>攻 ${mon.stats.attack}</span>
+                  <span>防 ${mon.stats.defense}</span>
+                  <span>迴避 ${formatPct(mon.stats.evasion || 0)}</span>
+                </div>
               </div>
-              ${
-                mon.isBoss
-                  ? `<span class="badge ${defeated ? 'badge-ok' : 'badge-boss'}">${defeated ? '已擊敗 ✓' : '守門首領'}</span>`
-                  : `<span class="badge">+${mon.combatXp} XP</span>`
-              }
+              <div class="badge-group">
+                ${safetyBadgeHtml(monMetrics)}
+                ${
+                  mon.isBoss
+                    ? `<span class="badge ${defeated ? 'badge-ok' : 'badge-boss'}">${defeated ? '已擊敗 ✓' : '守門首領'}</span>`
+                    : `<span class="badge">+${mon.combatXp} XP</span>`
+                }
+              </div>
             </div>
             <div class="combat-preview">
               <span>對其傷害 <strong>${estPlayerDmg}</strong>（命中 ${formatPct(playerHitPct)}）</span>
               <span>承傷 <strong class="${estMonDmg >= autoEatHp ? 'text-danger' : ''}">${estMonDmg}</strong>（敵命中 ${formatPct(monHitPct)}）</span>
               <span>金幣 ${mon.goldRange[0]}~${mon.goldRange[1]}</span>
+            </div>
+            <div class="recipe-metrics">
+              <span>⚡ 預估 <strong>${formatSeconds(monMetrics.avgKillTimeMs)}</strong>/隻（~${Math.round(monMetrics.killsPerHour)} 隻/hr ｜ +${Math.round(monMetrics.xpPerHour).toLocaleString()} XP/hr）</span>
+              <span>${sustainText(monMetrics)}</span>
             </div>
             <div class="muted small-text">掉落：${escapeHtml(dropsText)}</div>
             <div class="card-foot">
@@ -684,7 +1303,7 @@ export function mountApp(rootEl, store) {
       ${renderDetailedStatsPanel(state, derivedStats, gameData)}
 
       <div class="arena-grid">
-        <div class="fighter-card">
+        <div class="fighter-card" data-fighter="player">
           <div class="fighter-head">
             <strong>🧭 探勘者（你）</strong>
             <span class="badge">攻速 ${formatSeconds(derivedStats.attackSpeedMs)}</span>
@@ -801,13 +1420,27 @@ export function mountApp(rootEl, store) {
         : allItems
             .map((entry) => {
               if (entry.type === 'equipment') {
+                const slot = entry.def.equipment.slot;
+                const wornUid = state.player.equipped[slot];
+                const wornInst = wornUid ? state.inventory.equipmentInstances[wornUid] : null;
+                const wornDef = wornInst ? gameData.items[wornInst.itemId] : null;
+                const diffs = computeEquipDiff(entry.def.equipment, wornDef?.equipment || null);
+                const diffHtml = !wornDef
+                  ? `<div class="equip-diff-row"><span class="diff-chip diff-up">✨ 空槽直接提升</span></div>`
+                  : diffs.length > 0
+                    ? `<div class="equip-diff-row"><span class="small-text muted">對比身上：</span>${diffs
+                        .map((d) => `<span class="diff-chip diff-${d.tone}">${escapeHtml(d.text)}</span>`)
+                        .join('')}</div>`
+                    : `<div class="equip-diff-row"><span class="small-text muted">與目前穿戴同屬性</span></div>`;
+
                 return `
                   <div class="bag-item-card">
                     <div class="bag-item-head">
                       <strong>${escapeHtml(entry.def.name)}</strong>
-                      <span class="badge">${SLOT_LABELS[entry.def.equipment.slot]}</span>
+                      <span class="badge">${SLOT_LABELS[slot]}</span>
                     </div>
                     <div class="small-text muted">${escapeHtml(formatEquipStats(entry.def.equipment))}</div>
+                    ${diffHtml}
                     <div class="small-text muted">售價：${entry.def.sellPrice} 金幣</div>
                     <div class="bag-actions">
                       <button class="btn btn-xs btn-primary" data-action="equip-item" data-uid="${escapeHtml(entry.uid)}">穿戴</button>
@@ -846,7 +1479,7 @@ export function mountApp(rootEl, store) {
       <section class="panel-header">
         <div>
           <h2>🎒 倉庫與裝備</h2>
-          <p class="muted">穿戴中的裝備不佔倉庫格位；加工耗盡原料時會即時釋出格位避免滿倉死鎖。</p>
+          <p class="muted">穿戴中的裝備不佔倉庫格位；未穿戴裝備會自動與身上同槽對比增減屬性。</p>
         </div>
         <div class="derived-summary">
           <span>倉庫空間 <strong>${usedSlots} / ${state.inventory.capacity}</strong></span>
@@ -887,6 +1520,20 @@ export function mountApp(rootEl, store) {
         sk.mastery,
         state.activeAction.type,
         state.activeAction.recipeId,
+        state.actionQueue,
+        state.inventory.stackables,
+        Object.keys(state.inventory.equipmentInstances).length,
+      ]);
+    }
+
+    if (tab === 'queue') {
+      return JSON.stringify([
+        tab,
+        queueDraft,
+        state.actionQueue,
+        state.activeAction.type,
+        state.activeAction.recipeId,
+        LIFE_SKILLS.map((id) => state.skills[id].level),
         state.inventory.stackables,
         Object.keys(state.inventory.equipmentInstances).length,
       ]);
@@ -940,18 +1587,22 @@ export function mountApp(rootEl, store) {
   function renderMainView(snap) {
     const activeEl = document.activeElement;
     const isInteractingWithInput =
+      !forceMainRender &&
       activeEl &&
       mainViewEl.contains(activeEl) &&
-      (activeEl.tagName === 'SELECT' || activeEl.tagName === 'INPUT');
+      (activeEl.tagName === 'SELECT' || (activeEl.tagName === 'INPUT' && activeEl.type !== 'checkbox'));
     if (isInteractingWithInput) return;
 
     const sig = computeMainSignature(snap);
-    if (sig === lastMainSig) return;
+    if (!forceMainRender && sig === lastMainSig) return;
     lastMainSig = sig;
+    forceMainRender = false;
 
     const tab = snap.uiState.activeTab;
     if (LIFE_SKILLS.includes(tab)) {
       mainViewEl.innerHTML = renderSkillView(snap, tab);
+    } else if (tab === 'queue') {
+      mainViewEl.innerHTML = renderQueueView(snap);
     } else if (tab === 'combat') {
       mainViewEl.innerHTML = renderCombatView(snap);
     } else {
@@ -961,7 +1612,7 @@ export function mountApp(rootEl, store) {
 
   function renderModals(snap) {
     const { uiState, offlineSummary, gameData } = snap;
-    const sig = `${uiState.showOfflineModal}_${uiState.showSaveModal}_${offlineSummary?.effectiveMs || 0}`;
+    const sig = `${uiState.showOfflineModal}_${uiState.showSaveModal}_${offlineSummary?.effectiveMs || 0}_${offlineSummary?.queueSteps?.length || 0}`;
     if (sig === lastModalSig) return;
     lastModalSig = sig;
 
@@ -976,6 +1627,30 @@ export function mountApp(rootEl, store) {
         .map(([id, qty]) => `<li>${escapeHtml(gameData.items[id]?.name || id)} ×${qty.toLocaleString()}</li>`)
         .join('');
 
+      const queueStepsHtml =
+        offlineSummary.usedQueue && offlineSummary.queueSteps?.length > 0
+          ? `
+            <div class="modal-list-block">
+              <strong>📋 動作佇列執行明細</strong>
+              <ul class="offline-queue-list">
+                ${offlineSummary.queueSteps
+                  .map((step) => {
+                    const icon = SKILL_META[step.skillId]?.icon || '•';
+                    const statusTxt =
+                      step.status === 'completed'
+                        ? '已達標'
+                        : step.status === 'in_progress'
+                          ? '進行中'
+                          : `略過：${SKIP_REASON_LABELS[step.reason] || step.reason || '無法執行'}`;
+                    const runsTxt = step.runs > 1 ? `（共 ${step.runs} 輪）` : '';
+                    return `<li>${icon} ${escapeHtml(step.recipeName)}：完成 <strong>${step.completions.toLocaleString()}</strong> 次${runsTxt}（+${step.xpGained.toLocaleString()} XP）<span class="muted">［${escapeHtml(statusTxt)}］</span></li>`;
+                  })
+                  .join('')}
+              </ul>
+            </div>
+          `
+          : '';
+
       let alertHtml = '';
       if (offlineSummary.clockRollback) {
         alertHtml = `<div class="modal-alert alert-warn">⚠️ 偵測到系統時間回撥，本次離線結算時間已歸零且未倒扣任何進度。</div>`;
@@ -987,6 +1662,10 @@ export function mountApp(rootEl, store) {
               ? '離線期間口糧耗盡，已於安全擊殺數後自動撤退回營地。'
               : '戰鬥風險過高，已自動撤退回營地。';
         alertHtml = `<div class="modal-alert alert-warn">🛡️ ${reasonText}</div>`;
+      } else if (offlineSummary.stoppedReason === 'queue_finished') {
+        alertHtml = `<div class="modal-alert alert-ok">✅ 離線期間動作佇列已全部完成！</div>`;
+      } else if (offlineSummary.stoppedReason === 'queue_blocked') {
+        alertHtml = `<div class="modal-alert alert-warn">⚠️ 離線期間佇列中所有剩餘項目皆因原料不足、滿倉或等級不足而停止。</div>`;
       }
 
       modalRootEl.innerHTML = `
@@ -1004,6 +1683,7 @@ export function mountApp(rootEl, store) {
               <div>獲得經驗：<strong>+${offlineSummary.xpGained.toLocaleString()} XP</strong>${offlineSummary.levelsGained > 0 ? `（升級 +${offlineSummary.levelsGained}！）` : ''}</div>
               ${offlineSummary.goldGained > 0 ? `<div>獲得金幣：<strong>+${offlineSummary.goldGained.toLocaleString()}</strong></div>` : ''}
             </div>
+            ${queueStepsHtml}
             ${offlineSummary.bossFirstDefeated ? '<div class="modal-alert alert-ok">🎉 離線期間首次擊敗守門首領「苔甲巨蟹」！</div>' : ''}
             ${offlineSummary.unlockedLayers?.length ? '<div class="modal-alert alert-ok">🔓 已解鎖第 2 層「硫磺熔洞」標記！</div>' : ''}
             ${gainedList ? `<div class="modal-list-block"><strong>獲得物品</strong><ul>${gainedList}</ul></div>` : ''}
@@ -1072,5 +1752,12 @@ export function mountApp(rootEl, store) {
     patchLiveElements(snap);
   });
 
-  return unsubscribe;
+  const unsubscribeFx = store.subscribeEffects((eff) => {
+    handleVisualEffect(eff);
+  });
+
+  return () => {
+    unsubscribe();
+    unsubscribeFx();
+  };
 }

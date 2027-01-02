@@ -19,8 +19,13 @@ import {
   canFitRecipeOutputs,
   startSkillAction,
   tickSkillAction,
+  addRecipeMasteryXp,
+  addQueueItem,
+  setQueueLoop,
+  startQueue,
+  calcRecipeMetrics,
 } from '../engine/actionRunner.js';
-import { startCombat, tickCombat } from '../engine/combatEngine.js';
+import { startCombat, tickCombat, estimateCombatMetrics } from '../engine/combatEngine.js';
 import { calculateOfflineProgress } from '../engine/offlineCalc.js';
 import {
   createInitialSaveState,
@@ -31,7 +36,7 @@ import {
   migrateSaveState,
   pruneUnknownItems,
 } from '../state/saveManager.js';
-import { addRecipeMasteryXp } from '../engine/actionRunner.js';
+import { computeEquipDiff } from '../ui/formatters.js';
 
 const gameData = loadGameDataNode();
 
@@ -298,3 +303,192 @@ test('13. localStorage 不可用時存讀不丟錯', () => {
   assert.equal(saveToLocalStorage(state, broken, 0), false);
   assert.equal(loadFromLocalStorage(broken, 0), null);
 });
+
+test('14. 線上生活技能佇列：A 做指定次數 → B 做指定次數 → C 耗盡原料(MAX) 並自動完成停機', () => {
+  const state = createInitialSaveState(0);
+  assert.equal(
+    addQueueItem(state, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 4 }, gameData).ok,
+    true
+  );
+  assert.equal(
+    addQueueItem(state, { skillId: 'foraging', recipeId: 'forage_moss_wood', mode: 'count', targetCount: 2 }, gameData).ok,
+    true
+  );
+  assert.equal(
+    addQueueItem(state, { skillId: 'smithing', recipeId: 'smith_crude_iron_sword', mode: 'max' }, gameData).ok,
+    true
+  );
+
+  // 啟動佇列後，一次給足時間（4*3000 + 2*2600 + 1*4000 = 21200ms），檢查跨項剩餘時間延續
+  assert.equal(startQueue(state, gameData).ok, true);
+  const res = tickSkillAction(state, 25_000, gameData, () => 0.1);
+
+  assert.equal(res.completedRecipes.mine_crude_iron, 4);
+  assert.equal(res.completedRecipes.forage_moss_wood, 2);
+  assert.equal(res.completedRecipes.smith_crude_iron_sword, 1);
+  assert.equal(res.stoppedReason, 'queue_finished');
+  assert.equal(state.activeAction.type, 'idle');
+  assert.equal(state.actionQueue.items.length, 0);
+  assert.equal(Object.keys(state.inventory.equipmentInstances).length, 1);
+  assert.equal('ore_crude_iron' in state.inventory.stackables, false);
+  assert.equal('wood_moss' in state.inventory.stackables, false);
+});
+
+test('15. 佇列卡關自動跳項：遇缺料／等級不足自動跳下一項，全無法執行才停機', () => {
+  const state = createInitialSaveState(0);
+  // 第 1 項鍛造缺料，第 2 項採礦高階等級不足，第 3 項基礎採礦可執行
+  addQueueItem(state, { skillId: 'smithing', recipeId: 'smith_crude_iron_sword', mode: 'count', targetCount: 1 }, gameData);
+  addQueueItem(state, { skillId: 'mining', recipeId: 'mine_moss_copper', mode: 'count', targetCount: 5 }, gameData);
+  addQueueItem(state, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 2 }, gameData);
+
+  const startRes = startQueue(state, gameData);
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.item.recipeId, 'mine_crude_iron');
+
+  const tickRes = tickSkillAction(state, 10_000, gameData, () => 0.5);
+  assert.equal(tickRes.completedRecipes.mine_crude_iron, 2);
+  assert.equal(tickRes.stoppedReason, 'queue_blocked');
+  assert.equal(state.activeAction.type, 'idle');
+  // 前兩項仍保留在佇列中且標記略過原因，方便玩家查看
+  assert.equal(state.actionQueue.items.length, 2);
+  assert.equal(state.actionQueue.items[0].lastSkipReason, 'insufficient_inputs');
+  assert.equal(state.actionQueue.items[1].lastSkipReason, 'level_too_low');
+});
+
+test('16. 佇列循環模式：重複產出與鍛造，滿倉時安全停機不進入死迴圈', () => {
+  const state = createInitialSaveState(0);
+  state.inventory.capacity = 4; // 2 格原料 + 最多 2 件裝備即滿倉
+  setQueueLoop(state, true);
+  addQueueItem(state, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 4 }, gameData);
+  addQueueItem(state, { skillId: 'foraging', recipeId: 'forage_moss_wood', mode: 'count', targetCount: 2 }, gameData);
+  addQueueItem(state, { skillId: 'smithing', recipeId: 'smith_crude_iron_sword', mode: 'max' }, gameData);
+
+  assert.equal(startQueue(state, gameData).ok, true);
+  tickSkillAction(state, 200_000, gameData, () => 0.2);
+
+  // 循環應至少鍛造出 2 把以上短劍，直到倉庫滿格安全停機
+  const swords = Object.values(state.inventory.equipmentInstances).filter(
+    (inst) => inst.itemId === 'eq_crude_iron_sword'
+  );
+  assert.ok(swords.length >= 2, `應至少鍛造出 2 把短劍，實際 ${swords.length}`);
+  assert.equal(state.actionQueue.items.length, 3);
+  assert.ok(getUsedInventorySlots(state) <= state.inventory.capacity);
+});
+
+test('17. 離線佇列連續結算：A 做 100 → B 做 200 並即時供給加工，且循環模式受 24h 上限保護', () => {
+  // 案例 A：A 採礦 100 → B 伐木 200 → C 鍛造 10 把粗鐵短劍（需 40 鐵 + 20 木）
+  const stateA = createInitialSaveState(0);
+  addQueueItem(stateA, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 100 }, gameData);
+  addQueueItem(stateA, { skillId: 'foraging', recipeId: 'forage_moss_wood', mode: 'count', targetCount: 200 }, gameData);
+  addQueueItem(stateA, { skillId: 'smithing', recipeId: 'smith_crude_iron_sword', mode: 'count', targetCount: 10 }, gameData);
+
+  assert.equal(startQueue(stateA, gameData).ok, true);
+  // 給 2 小時離線時間（100*3s + 200*2.6s + 10*4s = 860s < 7200s）
+  const sumA = calculateOfflineProgress(stateA, 2 * 3600 * 1000, gameData, () => 0.5);
+
+  assert.equal(sumA.usedQueue, true);
+  assert.equal(sumA.stoppedReason, 'queue_finished');
+  assert.equal(sumA.queueSteps.length, 3);
+  assert.equal(sumA.queueSteps[0].completions, 100);
+  assert.equal(sumA.queueSteps[1].completions, 200);
+  assert.equal(sumA.queueSteps[2].completions, 10);
+  assert.equal(stateA.inventory.stackables.ore_crude_iron, 60); // 100 - 40
+  assert.equal(stateA.inventory.stackables.wood_moss, 180); // 200 - 20
+  assert.equal(Object.keys(stateA.inventory.equipmentInstances).length, 10);
+  assert.equal(stateA.activeAction.type, 'idle');
+
+  // 案例 B：循環佇列離線 30 小時（應套用 24h 上限，且合併重複輪次摘要、不無窮迴圈）
+  const stateB = createInitialSaveState(0);
+  setQueueLoop(stateB, true);
+  addQueueItem(stateB, { skillId: 'foraging', recipeId: 'forage_glow_shroom', mode: 'count', targetCount: 20 }, gameData);
+  addQueueItem(stateB, { skillId: 'foraging', recipeId: 'forage_moss_wood', mode: 'count', targetCount: 10 }, gameData);
+  addQueueItem(stateB, { skillId: 'cooking', recipeId: 'cook_moss_stew', mode: 'max' }, gameData);
+
+  assert.equal(startQueue(stateB, gameData).ok, true);
+  const sumB = calculateOfflineProgress(stateB, 30 * 3600 * 1000, gameData, () => 0.5);
+  assert.equal(sumB.capped, true);
+  assert.equal(sumB.usedQueue, true);
+  assert.ok((stateB.inventory.stackables.food_moss_stew || 0) > 100);
+  assert.ok(sumB.queueSteps.length <= 3, '循環模式離線明細應合併顯示');
+});
+
+test('18. 佇列存檔遷移與防護：Base64 往返保留、拒絕戰鬥與未知配方', () => {
+  const state = createInitialSaveState(1000);
+  assert.equal(
+    addQueueItem(state, { skillId: 'combat', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 5 }, gameData).ok,
+    false
+  );
+  addQueueItem(state, { skillId: 'mining', recipeId: 'mine_crude_iron', mode: 'count', targetCount: 100 }, gameData);
+  addQueueItem(state, { skillId: 'cooking', recipeId: 'cook_moss_stew', mode: 'max' }, gameData);
+  setQueueLoop(state, true);
+
+  const b64 = exportSaveBase64(state);
+  const restored = pruneUnknownItems(importSaveBase64(b64, 2000), gameData);
+  assert.equal(restored.actionQueue.loop, true);
+  assert.equal(restored.actionQueue.items.length, 2);
+  assert.equal(restored.actionQueue.items[0].targetCount, 100);
+  assert.equal(restored.actionQueue.items[1].mode, 'max');
+
+  // 注入未知配方應在 pruneUnknownItems 被移除
+  restored.actionQueue.items.push({
+    id: 'q_99',
+    skillId: 'mining',
+    recipeId: 'non_existent_recipe',
+    mode: 'count',
+    targetCount: 10,
+    completedCount: 0,
+    lastSkipReason: null,
+  });
+  pruneUnknownItems(restored, gameData);
+  assert.equal(restored.actionQueue.items.length, 2);
+});
+
+test('19. UI 效率預測與裝備差值計算正確', () => {
+  const state = createInitialSaveState(0);
+  addStackable(state, 'ore_crude_iron', 12);
+  addStackable(state, 'wood_moss', 4);
+  const m = calcRecipeMetrics(state, gameData.recipes.smith_crude_iron_sword);
+  assert.equal(m.inputLimit, 2);
+  assert.equal(m.actionsPerHour, 900);
+  assert.ok(m.actionsToNextLevel > 0);
+
+  const derived = derivePlayerStats(state, gameData);
+  const slimeWarn = estimateCombatMetrics(
+    derived,
+    gameData.monsters.mon_moss_slime,
+    gameData.items.food_moss_stew,
+    10,
+    0.4
+  );
+  assert.ok(slimeWarn.killsPerHour > 0);
+  assert.ok(slimeWarn.xpPerHour > 0);
+  assert.equal(slimeWarn.safetyLevel, 'warn');
+
+  const swordUid = addEquipmentInstance(state, 'eq_crude_iron_sword');
+  equipItem(state, swordUid, gameData);
+  const geared = derivePlayerStats(state, gameData);
+  const slimeSafe = estimateCombatMetrics(
+    geared,
+    gameData.monsters.mon_moss_slime,
+    gameData.items.food_moss_stew,
+    50,
+    0.4
+  );
+  assert.equal(slimeSafe.safetyLevel, 'safe');
+
+  const bossDanger = estimateCombatMetrics(
+    derived,
+    gameData.monsters.boss_moss_crab,
+    gameData.items.food_moss_stew,
+    30,
+    0.15
+  );
+  assert.equal(bossDanger.safetyLevel, 'danger');
+
+  const diff = computeEquipDiff(
+    gameData.items.eq_copper_blade.equipment,
+    gameData.items.eq_crude_iron_sword.equipment
+  );
+  assert.ok(diff.some((d) => d.text.includes('攻 +') && d.tone === 'up'));
+});
+

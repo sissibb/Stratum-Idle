@@ -13,6 +13,9 @@ import {
   getItemCount,
   getUsedInventorySlots,
   getRecipeActionTimeMs,
+  canRunSkillRecipe,
+  getActiveQueueItem,
+  advanceQueueAfterItem,
   stopAction,
 } from './actionRunner.js';
 import { checkLayerUnlocks } from './combatEngine.js';
@@ -37,7 +40,7 @@ export function sampleBinomial(trials, chance, rng = Math.random) {
   return Math.max(0, Math.min(trials, Math.round(mean + z * stdDev)));
 }
 
-function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData) {
+function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData, maxTargetCount = Infinity) {
   const actionTimeMs = getRecipeActionTimeMs(state, recipe);
   const totalTimeMs = effectiveMs + (state.activeAction.progressMs || 0);
   const timeLimitCount = Math.floor(totalTimeMs / actionTimeMs);
@@ -67,13 +70,16 @@ function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData) {
     }
   }
 
-  const candidateMax = Math.min(timeLimitCount, inputLimitCount);
+  const candidateMax = Math.min(timeLimitCount, inputLimitCount, maxTargetCount);
   if (candidateMax <= 0) {
-    return { completions: 0, actionTimeMs, stoppedReason: inputLimitCount <= 0 ? 'insufficient_inputs' : null };
+    let reason = null;
+    if (maxTargetCount <= 0) reason = 'target_reached';
+    else if (inputLimitCount <= 0) reason = 'insufficient_inputs';
+    return { completions: 0, actionTimeMs, stoppedReason: reason };
   }
 
   let freedIfExhausted = 0;
-  if (Number.isFinite(inputLimitCount)) {
+  if (Number.isFinite(inputLimitCount) && candidateMax === inputLimitCount) {
     for (const input of recipe.inputs || []) {
       const owned = getItemCount(state, input.itemId);
       if (owned > 0 && owned === input.qty * inputLimitCount) {
@@ -86,10 +92,24 @@ function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData) {
 
   if (equipOutputsPerAction === 0) {
     if (baseFreeSlots >= newStackableSlotsNeeded) {
-      return { completions: candidateMax, actionTimeMs, stoppedReason: null };
+      let stoppedReason = null;
+      if (Number.isFinite(maxTargetCount) && candidateMax === maxTargetCount && maxTargetCount <= timeLimitCount && maxTargetCount <= inputLimitCount) {
+        stoppedReason = 'target_reached';
+      } else if (Number.isFinite(inputLimitCount) && candidateMax === inputLimitCount && inputLimitCount < timeLimitCount) {
+        stoppedReason = 'insufficient_inputs';
+      }
+      return { completions: candidateMax, actionTimeMs, stoppedReason };
     }
-    if (Number.isFinite(inputLimitCount) && candidateMax === inputLimitCount && baseFreeSlots + freedIfExhausted >= newStackableSlotsNeeded) {
-      return { completions: candidateMax, actionTimeMs, stoppedReason: 'insufficient_inputs' };
+    if (
+      Number.isFinite(inputLimitCount) &&
+      candidateMax === inputLimitCount &&
+      baseFreeSlots + freedIfExhausted >= newStackableSlotsNeeded
+    ) {
+      const stoppedReason =
+        Number.isFinite(maxTargetCount) && candidateMax === maxTargetCount
+          ? 'target_reached'
+          : 'insufficient_inputs';
+      return { completions: candidateMax, actionTimeMs, stoppedReason };
     }
     return { completions: 0, actionTimeMs, stoppedReason: 'inventory_full' };
   }
@@ -97,19 +117,80 @@ function calcOfflineSkillLimit(state, recipe, effectiveMs, gameData) {
   const availableWithoutFree = baseFreeSlots - newStackableSlotsNeeded;
   let equipSlotLimitCount = availableWithoutFree >= 0 ? Math.floor(availableWithoutFree / equipOutputsPerAction) : 0;
 
-  if (Number.isFinite(inputLimitCount) && inputLimitCount <= timeLimitCount) {
+  if (Number.isFinite(inputLimitCount) && candidateMax === inputLimitCount) {
     const availableWithFree = baseFreeSlots + freedIfExhausted - newStackableSlotsNeeded;
     if (availableWithFree >= inputLimitCount * equipOutputsPerAction) {
       equipSlotLimitCount = Math.max(equipSlotLimitCount, inputLimitCount);
     }
   }
 
-  const completions = Math.max(0, Math.min(timeLimitCount, inputLimitCount, equipSlotLimitCount));
+  const completions = Math.max(0, Math.min(timeLimitCount, inputLimitCount, equipSlotLimitCount, maxTargetCount));
   let stoppedReason = null;
-  if (completions < timeLimitCount) {
+  if (Number.isFinite(maxTargetCount) && completions === maxTargetCount) {
+    stoppedReason = 'target_reached';
+  } else if (completions < Math.min(timeLimitCount, maxTargetCount)) {
     stoppedReason = inputLimitCount <= equipSlotLimitCount ? 'insufficient_inputs' : 'inventory_full';
   }
   return { completions, actionTimeMs, stoppedReason };
+}
+
+function applyOfflineSkillCompletions(state, recipe, completions, gameData, rng, summary) {
+  let xpGained = 0;
+  let levelsGained = 0;
+  if (completions <= 0) {
+    return { xpGained, levelsGained };
+  }
+
+  for (const input of recipe.inputs || []) {
+    const totalNeed = input.qty * completions;
+    removeStackable(state, input.itemId, totalNeed);
+    summary.consumedItems[input.itemId] = (summary.consumedItems[input.itemId] || 0) + totalNeed;
+  }
+
+  for (const output of recipe.outputs || []) {
+    const procs = sampleBinomial(completions, output.chance, rng);
+    const totalQty = procs * output.qty;
+    if (totalQty <= 0) continue;
+
+    const itemDef = gameData.items[output.itemId];
+    if (!itemDef) continue;
+
+    if (itemDef.stackable) {
+      if (addStackable(state, output.itemId, totalQty)) {
+        summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + totalQty;
+      } else {
+        summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + totalQty;
+      }
+    } else {
+      let added = 0;
+      for (let i = 0; i < totalQty; i += 1) {
+        if (addEquipmentInstance(state, output.itemId)) {
+          added += 1;
+        } else {
+          break;
+        }
+      }
+      if (added > 0) {
+        summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + added;
+      }
+      if (added < totalQty) {
+        summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + (totalQty - added);
+      }
+    }
+  }
+
+  const totalXp = recipe.xp * completions;
+  const totalMasteryXp = recipe.masteryXp * completions;
+  const xpRes = addSkillXp(state, recipe.skillId, totalXp);
+  addRecipeMasteryXp(state, recipe.skillId, recipe.id, totalMasteryXp);
+
+  xpGained = totalXp;
+  levelsGained = xpRes.levelsGained;
+  summary.xpGained += totalXp;
+  summary.levelsGained += xpRes.levelsGained;
+  summary.completions += completions;
+
+  return { xpGained, levelsGained };
 }
 
 function simulateCombatSample(playerStats, monster, foodHealAmount, autoEatThreshold, rng) {
@@ -212,6 +293,8 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
     stoppedReason: null,
     bossFirstDefeated: false,
     unlockedLayers: [],
+    usedQueue: false,
+    queueSteps: [],
   };
 
   if (rawElapsedMs < 0) {
@@ -234,79 +317,245 @@ export function calculateOfflineProgress(state, nowMs, gameData, rng = Math.rand
   state.meta.totalPlayTimeMs = (state.meta.totalPlayTimeMs || 0) + summary.effectiveMs;
 
   if (state.activeAction.type === 'skill') {
-    const recipe = gameData.recipes[state.activeAction.recipeId];
-    if (!recipe) {
-      stopAction(state);
+    const initialQueueItem = getActiveQueueItem(state);
+
+    if (!initialQueueItem) {
+      const recipe = gameData.recipes[state.activeAction.recipeId];
+      if (!recipe) {
+        stopAction(state);
+        state.meta.lastSavedAt = nowMs;
+        return summary;
+      }
+
+      summary.actionName = recipe.name;
+      const { completions, actionTimeMs, stoppedReason } = calcOfflineSkillLimit(
+        state,
+        recipe,
+        summary.effectiveMs,
+        gameData
+      );
+
+      summary.stoppedReason = stoppedReason;
+      applyOfflineSkillCompletions(state, recipe, completions, gameData, rng, summary);
+
+      if (stoppedReason) {
+        stopAction(state);
+      } else {
+        const totalTimeMs = summary.effectiveMs + (state.activeAction.progressMs || 0);
+        state.activeAction.progressMs = totalTimeMs - completions * actionTimeMs;
+      }
+
       state.meta.lastSavedAt = nowMs;
       return summary;
     }
 
-    summary.actionName = recipe.name;
-    const { completions, actionTimeMs, stoppedReason } = calcOfflineSkillLimit(
-      state,
-      recipe,
-      summary.effectiveMs,
-      gameData
-    );
+    // 佇列連續離線結算：前項產出可即時供給後項加工，支援指定次數／MAX／無限與循環／自動跳項
+    summary.usedQueue = true;
+    let remainingMs = summary.effectiveMs;
+    const MAX_OFFLINE_SEGMENTS = 5000;
+    let segments = 0;
+    let zeroProgressStreak = 0;
+    const isLoopMode = Boolean(state.actionQueue?.loop);
+    const mergedByRecipe = new Map();
 
-    summary.completions = completions;
-    summary.stoppedReason = stoppedReason;
-
-    if (completions > 0) {
-      for (const input of recipe.inputs || []) {
-        const totalNeed = input.qty * completions;
-        removeStackable(state, input.itemId, totalNeed);
-        summary.consumedItems[input.itemId] = (summary.consumedItems[input.itemId] || 0) + totalNeed;
-      }
-
-      for (const output of recipe.outputs || []) {
-        const procs = sampleBinomial(completions, output.chance, rng);
-        const totalQty = procs * output.qty;
-        if (totalQty <= 0) continue;
-
-        const itemDef = gameData.items[output.itemId];
-        if (!itemDef) continue;
-
-        if (itemDef.stackable) {
-          if (addStackable(state, output.itemId, totalQty)) {
-            summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + totalQty;
-          } else {
-            summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + totalQty;
-          }
-        } else {
-          let added = 0;
-          for (let i = 0; i < totalQty; i += 1) {
-            if (addEquipmentInstance(state, output.itemId)) {
-              added += 1;
-            } else {
-              break;
-            }
-          }
-          if (added > 0) {
-            summary.gainedItems[output.itemId] = (summary.gainedItems[output.itemId] || 0) + added;
-          }
-          if (added < totalQty) {
-            summary.lostItems[output.itemId] = (summary.lostItems[output.itemId] || 0) + (totalQty - added);
-          }
+    const recordStep = ({ recipe, completions, durationMs, xpGained, levelsGained, status, reason = null }) => {
+      if (isLoopMode) {
+        const existing = mergedByRecipe.get(recipe.id);
+        if (existing) {
+          existing.completions += completions;
+          existing.durationMs += durationMs;
+          existing.xpGained += xpGained;
+          existing.levelsGained += levelsGained;
+          if (completions > 0) existing.runs += 1;
+          existing.status = status;
+          existing.reason = reason;
+          return;
         }
+        const entry = {
+          recipeId: recipe.id,
+          skillId: recipe.skillId,
+          recipeName: recipe.name,
+          completions,
+          durationMs,
+          xpGained,
+          levelsGained,
+          runs: completions > 0 ? 1 : 0,
+          status,
+          reason,
+        };
+        mergedByRecipe.set(recipe.id, entry);
+        summary.queueSteps.push(entry);
+        return;
       }
 
-      const totalXp = recipe.xp * completions;
-      const totalMasteryXp = recipe.masteryXp * completions;
-      const xpRes = addSkillXp(state, recipe.skillId, totalXp);
-      addRecipeMasteryXp(state, recipe.skillId, recipe.id, totalMasteryXp);
+      summary.queueSteps.push({
+        recipeId: recipe.id,
+        skillId: recipe.skillId,
+        recipeName: recipe.name,
+        completions,
+        durationMs,
+        xpGained,
+        levelsGained,
+        runs: 1,
+        status,
+        reason,
+      });
+    };
 
-      summary.xpGained = totalXp;
-      summary.levelsGained = xpRes.levelsGained;
-    }
+    while (remainingMs > 0 && state.activeAction.type === 'skill' && segments < MAX_OFFLINE_SEGMENTS) {
+      segments += 1;
+      const qItem = getActiveQueueItem(state);
+      if (!qItem) break;
 
-    if (stoppedReason) {
-      stopAction(state);
-    } else {
-      const totalTimeMs = summary.effectiveMs + (state.activeAction.progressMs || 0);
+      const recipe = gameData.recipes[qItem.recipeId];
+      if (!recipe) {
+        const adv = advanceQueueAfterItem(state, qItem.id, 'skipped', 'invalid_recipe', gameData);
+        if (!adv.switched) {
+          summary.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+
+      const preCheck = canRunSkillRecipe(state, qItem.skillId, qItem.recipeId, gameData);
+      if (!preCheck.ok) {
+        zeroProgressStreak += 1;
+        const isMaxDone =
+          qItem.mode === 'max' &&
+          qItem.completedCount > 0 &&
+          (preCheck.reason === 'insufficient_inputs' || preCheck.reason === 'inventory_full');
+        if (!isMaxDone) {
+          recordStep({
+            recipe,
+            completions: 0,
+            durationMs: 0,
+            xpGained: 0,
+            levelsGained: 0,
+            status: 'skipped',
+            reason: preCheck.reason,
+          });
+        }
+        if (zeroProgressStreak > (state.actionQueue?.items?.length || 1)) {
+          stopAction(state);
+          summary.stoppedReason = 'queue_blocked';
+          break;
+        }
+        const adv = advanceQueueAfterItem(
+          state,
+          qItem.id,
+          isMaxDone ? 'completed' : 'skipped',
+          preCheck.reason,
+          gameData
+        );
+        if (!adv.switched) {
+          summary.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+
+      const maxTarget =
+        qItem.mode === 'count' ? Math.max(0, qItem.targetCount - qItem.completedCount) : Infinity;
+      if (maxTarget === 0) {
+        const adv = advanceQueueAfterItem(state, qItem.id, 'completed', null, gameData);
+        if (!adv.switched) {
+          summary.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+
+      const prevProgressMs = state.activeAction.progressMs || 0;
+      const { completions, actionTimeMs, stoppedReason } = calcOfflineSkillLimit(
+        state,
+        recipe,
+        remainingMs,
+        gameData,
+        maxTarget
+      );
+
+      let segXp = 0;
+      let segLevels = 0;
+      if (completions > 0) {
+        zeroProgressStreak = 0;
+        const res = applyOfflineSkillCompletions(state, recipe, completions, gameData, rng, summary);
+        segXp = res.xpGained;
+        segLevels = res.levelsGained;
+        qItem.completedCount += completions;
+      }
+
+      const hitTarget = qItem.mode === 'count' && qItem.completedCount >= qItem.targetCount;
+      if (hitTarget) {
+        const usedMs = Math.max(0, Math.min(remainingMs, completions * actionTimeMs - prevProgressMs));
+        remainingMs -= usedMs;
+        recordStep({
+          recipe,
+          completions,
+          durationMs: usedMs,
+          xpGained: segXp,
+          levelsGained: segLevels,
+          status: 'completed',
+        });
+        const adv = advanceQueueAfterItem(state, qItem.id, 'completed', null, gameData);
+        if (!adv.switched) {
+          summary.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+
+      if (stoppedReason === 'insufficient_inputs' || stoppedReason === 'inventory_full') {
+        const usedMs = Math.max(0, Math.min(remainingMs, completions * actionTimeMs - prevProgressMs));
+        remainingMs -= usedMs;
+        if (completions === 0) zeroProgressStreak += 1;
+        const isMaxDone = qItem.mode === 'max' && qItem.completedCount > 0;
+        recordStep({
+          recipe,
+          completions,
+          durationMs: usedMs,
+          xpGained: segXp,
+          levelsGained: segLevels,
+          status: isMaxDone ? 'completed' : 'skipped',
+          reason: stoppedReason,
+        });
+        if (zeroProgressStreak > (state.actionQueue?.items?.length || 1)) {
+          stopAction(state);
+          summary.stoppedReason = 'queue_blocked';
+          break;
+        }
+        const adv = advanceQueueAfterItem(
+          state,
+          qItem.id,
+          isMaxDone ? 'completed' : 'skipped',
+          stoppedReason,
+          gameData
+        );
+        if (!adv.switched) {
+          summary.stoppedReason = adv.stoppedReason;
+          break;
+        }
+        continue;
+      }
+
+      // 時間在目前項目內耗盡
+      const totalTimeMs = remainingMs + prevProgressMs;
       state.activeAction.progressMs = totalTimeMs - completions * actionTimeMs;
+      recordStep({
+        recipe,
+        completions,
+        durationMs: remainingMs,
+        xpGained: segXp,
+        levelsGained: segLevels,
+        status: 'in_progress',
+      });
+      remainingMs = 0;
+      break;
     }
 
+    summary.actionName =
+      summary.queueSteps.length > 1
+        ? `動作佇列（${summary.queueSteps.length} 項）`
+        : summary.queueSteps[0]?.recipeName || '動作佇列';
     state.meta.lastSavedAt = nowMs;
     return summary;
   }
